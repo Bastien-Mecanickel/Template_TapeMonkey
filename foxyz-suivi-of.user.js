@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.3
+// @version      1.3.4
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -37,6 +37,10 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.4 - 2026-12-03 - Affectation à un OF sur une phase « FR. 0 » ou négative (besoin non
+ *          prévu, pas d'industrialisation : CF 444, 460, 468, 479) = rattachement valide :
+ *          la CF compte pour l'OF et n'est plus listée « non rattachée ». CF internes
+ *          (fournisseur DE BARROS, article ROLLSTOP) exclues de l'onglet CF non rattachées.
  *  1.3.3 - 2026-11-17 - Règle 6 (rouge, désactivable) : CF rattachée avec une ligne non
  *          clôturée, ou consultation en attente non transformée, jamais envoyée par mail
  *          (marqueur .mail_envoye absent de la fiche). Rien d'affiché pour les envoyées.
@@ -570,7 +574,11 @@
     });
   }
 
-  /** Affectation à une phase invalide (« FR. 0 » ou « FR. -1211 ») : Foxyz ne l'affiche nulle part. */
+  /**
+   * Affectation sur une phase « FR. 0 » ou négative : besoin non prévu, OF sans
+   * industrialisation. Depuis v1.3.4 (Bastien, 03/12) c'est un rattachement valide ;
+   * la fonction ne sert plus qu'à l'information.
+   */
   function phaseInvalide(texte) {
     return /\bFR\.\s*(-\d+|0)\b/.test(String(texte || ''));
   }
@@ -604,7 +612,6 @@
           var cands = parOF[of];
           if (!cands) { return; }
           var textes = lc.affectations.filter(function (t) { return t.indexOf('OF. ' + of + ' ') !== -1 || new RegExp('OF\\.\\s*' + of + '\\b').test(t); });
-          if (textes.length && textes.every(phaseInvalide)) { return; }
           // Déjà présente dans la liste OF (ligne de CF en cours) ?
           var rec = receptions[idCf];
           var recLigne = rec && !rec.erreur && rec.lignes ? rec.lignes.filter(function (x) { return x.idLigne === lc.idLigne; })[0] : null;
@@ -688,9 +695,9 @@
    * receptions : { idCf: parserReceptionCF(...) } (statut par ligne des CF lues)
    * lignes     : lignes d'OF construites (avec cfs, besoins, consultations, commande)
    *
-   * Une ligne de CF est « non rattachée » si elle n'a aucune affectation à un OF,
-   * ou si elle est affectée à un OF en cours sur une phase invalide (« FR. 0 »,
-   * « FR. -1211 »). Les PISTES sont purement indicatives :
+   * Une ligne de CF est « non rattachée » si elle n'a aucune affectation à un OF
+   * (une affectation sur une phase « FR. 0 » ou négative compte, v1.3.4), hors
+   * commandes internes (CF_INTERNES). Les PISTES sont purement indicatives :
    * elles ne modifient aucune alerte et ne rattachent rien.
    *  - commentaire : un nombre du commentaire de la CF = n° d'une commande en cours ;
    *  - article     : même référence qu'un besoin d'une ligne d'OF ;
@@ -698,6 +705,17 @@
    *  Ligne de CF clôturée : pistes retenues seulement si le commentaire cite la commande.
    * Renvoie { lignesCF: [...], pistesParLigne: { idLigneOF: [{ cf, raisons }] } }.
    */
+  /**
+   * Commandes internes, jamais affectées à un OF (Bastien, 03/12) : RollStop passés
+   * à DE BARROS Déolinda. Une ligne est interne si le fournisseur ET l'article
+   * correspondent.
+   */
+  var CF_INTERNES = [{ fournisseur: /DE\s+BARROS/i, article: /ROLLSTOP/i }];
+  function cfInterne(fiche, ligneCF) {
+    var four = (fiche.fournisseur || '') + ' ' + (fiche.raisonSociale || '');
+    return CF_INTERNES.some(function (r) { return r.fournisseur.test(four) && r.article.test(ligneCF.article || ''); });
+  }
+
   function analyserCFNonRattachees(fichesCF, ouvertes, receptions, lignes, types) {
     var ofEnCours = {}, cfVisibles = {}, parCommande = {};
     lignes.forEach(function (l) {
@@ -723,11 +741,7 @@
       f.lignes.forEach(function (lc, i) {
         if (estFraisDePort(lc.reference, lc.article, types)) { return; }
         var motif = '';
-        if (!lc.ofs.length) { motif = 'Aucune affectation'; }
-        else if (lc.affectations.length && lc.affectations.every(phaseInvalide)) {
-          var ofsEnCours = lc.ofs.filter(function (of) { return ofEnCours[of]; });
-          if (ofsEnCours.length) { motif = 'Affectation à une phase invalide (OF ' + ofsEnCours.join(', ') + ')'; }
-        }
+        if (!lc.ofs.length && !cfInterne(f, lc)) { motif = 'Aucune affectation'; }
         if (!motif) { return; }
 
         var statutLigne = rec && !rec.erreur && rec.lignes[i] && rec.lignes[i].idLigne === lc.idLigne ? rec.lignes[i] : null;
@@ -2223,6 +2237,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.3');
+    console.log('[Foxyz-suivi-of] pret v1.3.4');
   });
 })();
