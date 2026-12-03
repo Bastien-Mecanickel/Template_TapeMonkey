@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.12
+// @version      1.3.16
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -38,6 +38,15 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.16 - 2026-12-03 - Onglet CF non rattachées : bouton « stock » par ligne de CF (CF passée
+ *          pour du stock). Ligne masquée de l'onglet et du compteur, ses pistes disparaissent
+ *          des OF ; « afficher les N lignes pour stock » permet de les revoir et réactiver.
+ *  1.3.15 - 2026-12-03 - Mails sur le modèle de Bastien : « Pour la commande Cde … / OF … —
+ *          date client … » puis « As-tu commandé les fournitures suivantes : » et la liste.
+ *  1.3.14 - 2026-12-03 - Mails : phrase plus humaine (« Peux-tu me dire où en est ce besoin /
+ *          où en sont ces besoins, s'il te plaît ? »).
+ *  1.3.13 - 2026-12-03 - « ✉ mail » sur chaque besoin (comme « + Todoist ») : mail pré-rempli
+ *          pour ce besoin seul (CF passée ? point d'avancement), marque ✉ + date.
  *  1.3.12 - 2026-12-03 - Alerte de CF : plus de texte sous la CF, message au survol du ⚠
  *          seulement. Texte « Attention : La commande arrive le 11/12 soit 0 jours avant la
  *          date de livraison. » (marge non rappelée).
@@ -1206,24 +1215,43 @@
     return { titre: titre, dateClient: l.dateClient ? formatDate(l.dateClient) : '', points: points };
   }
 
+  /** Bloc d'une commande dans un mail : « Pour la commande … », question, liste « - … ». */
+  function blocMail(titre, dateClient, points) {
+    return ['Pour la commande ' + titre + (dateClient ? ' — date client ' + dateClient : ''), '',
+      'As-tu commandé les fournitures suivantes :', '']
+      .concat(points.map(function (p) { return '- ' + p.replace(/^Besoin sans CF : /, ''); })).concat(['']).join(SAUT);
+  }
+
   /** Mail à un collaborateur : besoins traités ? point d'avancement ? */
   function corpsMail(resumes, signature) {
     var plusieurs = resumes.length > 1;
     var sujet = plusieurs
       ? 'Suivi de ' + resumes.length + ' OF : besoins et avancement'
       : 'Suivi ' + resumes[0].titre.split(' — ').slice(0, 2).join(' — ') + ' : besoins et avancement';
-    var c = ['Bonjour,', '',
-      'Peux-tu me confirmer que ' + (plusieurs ? 'les besoins ci-dessous ont' : 'le besoin ci-dessous a') +
-        ' bien été traité' + (plusieurs ? 's' : '') + ' (commande fournisseur passée), et me faire un point sur l\'avancement ?', ''];
+    // Modèle de Bastien (03/12) : « Pour la commande … — date client …
+    // As-tu commandé les fournitures suivantes : - … ».
+    var c = ['Bonjour,', ''];
     resumes.forEach(function (r) {
-      c.push('• ' + r.titre + (r.dateClient ? ' — date client ' + r.dateClient : ''));
-      if (!r.points.length) { c.push('    - point d\'avancement'); }
-      r.points.forEach(function (p) { c.push('    - ' + p); });
-      c.push('');
+      c.push(blocMail(r.titre, r.dateClient, r.points.length ? r.points : ['point d\'avancement']));
     });
     c.push('Merci,');
     if (signature) { c.push(signature); }
     return { sujet: sujet, corps: c.join(SAUT) };
+  }
+
+  /**
+   * Mail pour UN besoin (v1.3.13). Non couvert : la CF a-t-elle été passée ?
+   * Couvert : point d'avancement de la CF. `cfs` = n° des CF qui le couvrent.
+   */
+  function corpsMailBesoin(resume, b, cfs, signature) {
+    var cde = resume.titre.split(' / ')[0];
+    var qteLib = (b.qte ? b.qte + ' ' + b.unite + ' ' : '') + b.libelle;
+    var couvert = cfs && cfs.length > 0;
+    var point = qteLib +
+      (b.sousEnsemble ? ' — sous-ensemble ' + b.sousEnsemble : '') + (couvert ? ' (CF ' + cfs.join(', ') + ')' : '');
+    var c = ['Bonjour,', '', blocMail(resume.titre, resume.dateClient, [point]), 'Merci,'];
+    if (signature) { c.push(signature); }
+    return { sujet: cde + ' — ' + b.libelle + (couvert ? ' : avancement de la CF' : ' : CF passée ?'), corps: c.join(SAUT) };
   }
 
   /** Lien mailto (sans destinataire : choisi dans la messagerie). */
@@ -1319,6 +1347,18 @@
   var todoist = lireLocal(CLE_TODOIST, null) || { jeton: '', projet: '', projets: [] };
   function sauverTodoist() { ecrireLocal(CLE_TODOIST, todoist); }
   var envois = lireLocal(CLE_ENVOIS, null) || {};   // idLigne -> { mail: ts, todoist: ts }
+  /** Ligne de CF non rattachée marquée « pour stock » (réglage local, v1.3.16). */
+  function cleStock(c) { return 'cfstock|' + c.cf + '|' + c.idLigne; }
+  function estStock(c) { return !!reglages.ignores[cleStock(c)]; }
+
+  /** Pistes d'une ligne d'OF, sans les CF dont toutes les lignes non rattachées sont pour stock. */
+  function pistesActives(l) {
+    var cfs = (etat.donnees && etat.donnees.cfNonRattachees) || [];
+    return (l.pistes || []).filter(function (p) {
+      return cfs.some(function (c) { return c.cf === p.cf && !estStock(c); });
+    });
+  }
+
   function noterEnvoi(idLigne, type) {
     envois[idLigne] = envois[idLigne] || {};
     envois[idLigne][type] = Date.now();
@@ -1816,6 +1856,7 @@
       if (ex) {
         var typeEx = ex.getAttribute('data-export');
         if (typeEx === 'mail') { exporterMail([ex.getAttribute('data-ligne')]); }
+        else if (typeEx === 'mail-besoin') { exporterMailBesoin(ex.getAttribute('data-ligne'), +ex.getAttribute('data-besoin')); }
         else if (typeEx === 'todoist-besoin') { exporterTodoistBesoin(ex.getAttribute('data-ligne'), +ex.getAttribute('data-besoin')); }
         else { exporterTodoist([ex.getAttribute('data-ligne')]); }
         return;
@@ -1826,6 +1867,7 @@
         sauverReglages(); rendre(); rendreReglages();
         return;
       }
+      if (ev.target.closest('[data-cfstock-voir]')) { etat.cfStockVisibles = !etat.cfStockVisibles; rendre(); return; }
       var re = ev.target.closest('[data-reactiver]');
       if (re) {
         re.getAttribute('data-reactiver').split('§').forEach(function (k) { delete reglages.ignores[k]; });
@@ -2039,6 +2081,24 @@
     var lignes = ids.map(ligneParId).filter(Boolean);
     if (!lignes.length) { return; }
     var m = corpsMail(lignes.map(function (l) { return resumeExport(l, l.eff, reglages.ignores); }), signature());
+    if (ouvrirMail(m) === false) { return; }
+    lignes.forEach(function (l) { noterEnvoi(l.idLigne, 'mail'); });
+    rendre();
+  }
+
+  /** Mail pour un seul besoin de la ligne d'OF. */
+  function exporterMailBesoin(idLigne, index) {
+    var l = ligneParId(idLigne);
+    var b = l && l.besoins[index];
+    if (!b) { return; }
+    var m = corpsMailBesoin(resumeExport(l, l.eff, reglages.ignores), b, couvertureBesoins(l)[index], signature());
+    if (ouvrirMail(m) === false) { return; }
+    noterEnvoi(l.idLigne, 'mail|' + b.cle);
+    rendre();
+  }
+
+  /** Ouvre la messagerie (mailto). Renvoie false si rien n'a pu être ouvert. */
+  function ouvrirMail(m) {
     var url = urlMailto(m.sujet, m.corps);
     if (url.length > 1800) {
       // Limite des liens mailto (~2000 caractères) : corps copié, à coller dans le mail.
@@ -2048,12 +2108,11 @@
         navigator.clipboard.writeText(m.corps).then(function () {
           toast('Mail long : le texte est copié dans le presse-papiers, colle-le dans le mail (Ctrl+V).', true); ouvrir();
         }, function () { toast('Mail trop long et copie impossible : sélectionne moins de lignes.', false); });
-      } else { toast('Mail trop long : sélectionne moins de lignes.', false); return; }
+      } else { toast('Mail trop long : sélectionne moins de lignes.', false); return false; }
     } else {
       window.location.href = url;
     }
-    lignes.forEach(function (l) { noterEnvoi(l.idLigne, 'mail'); });
-    rendre();
+    return true;
   }
 
   function lienOF(l) { return urlOnglet('../Formulaires/avancement_of.php?id_of=' + l.idOf); }
@@ -2184,7 +2243,10 @@
         ? ' <span style="font-size:11px;color:#2E7D32;white-space:nowrap;">✓ CF ' + esc(couv[i].join(', ')) + '</span>'
         : (sansCF ? ' <span style="font-size:11px;color:#D32F2F;font-weight:bold;white-space:nowrap;">sans CF</span>' : '');
       var envB = (envois[l.idLigne] || {})['todoist|' + b.cle];
-      var todo = '<span class="sof-mini" data-export="todoist-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Todoist pour ce besoin seulement">+ Todoist</span>' +
+      var envM = (envois[l.idLigne] || {})['mail|' + b.cle];
+      var mailB = '<span class="sof-mini" data-export="mail-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Mail pré-rempli pour ce besoin seulement (destinataire à choisir dans la messagerie)">✉ mail</span>' +
+        (envM ? ' <span style="font-size:11px;color:#777;" title="Mail préparé">✉ ' + formatDate(new Date(envM)) + '</span>' : '');
+      var todo = mailB + '<span class="sof-mini" data-export="todoist-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Todoist pour ce besoin seulement">+ Todoist</span>' +
         (envB ? ' <span style="font-size:11px;color:#777;" title="Tâche Todoist créée">☑ ' + formatDate(new Date(envB)) + '</span>' : '');
       // Besoin couvert par une CF : rayé, il est réglé côté achats (v1.3.9).
       if (couv[i].length) { txt = '<span style="text-decoration:line-through;color:#888;">' + txt + '</span>'; }
@@ -2235,7 +2297,7 @@
       }
       return '<div class="sof-item"' + (al.actif ? ' style="background:#FFF8E1;border-left:3px solid #EF6C00;padding-left:4px;"' : '') + '>' + t + al.actions + '</div></div>';
     }).join('');
-    var pistes = besoinsOuverts(l) ? (l.pistes || []) : [];
+    var pistes = besoinsOuverts(l) ? pistesActives(l) : [];
     if (pistes.length) {
       h += '<details class="sof-pistes"><summary>▸ ' + pistes.length + ' piste' + (pistes.length > 1 ? 's' : '') + ' de CF non rattachée</summary>';
     }
@@ -2324,7 +2386,7 @@
     refs.lblcftoutes.style.display = vueOF ? 'none' : '';
     refs.lblfamilles.style.display = vueOF ? 'none' : '';
     if (vueOF) { refs.menufamilles.style.display = 'none'; }
-    var nbCF = etat.donnees.cfNonRattachees.filter(function (c) { return (c.ouverte || c.pistes.length) && familleCochee(c.famille); }).length;
+    var nbCF = etat.donnees.cfNonRattachees.filter(function (c) { return (c.ouverte || c.pistes.length) && familleCochee(c.famille) && !estStock(c); }).length;
     refs.nbcf.textContent = '(' + nbCF + ')';
     if (!vueOF) { refs.selection.style.display = 'none'; rendreCF(); return; }
 
@@ -2390,7 +2452,7 @@
         var l0 = g.lignes[0];
         var nb = {};
         g.lignes.forEach(function (l) { nb[l.eff.niveau] = (nb[l.eff.niveau] || 0) + 1; });
-        var nbPistes = g.lignes.reduce(function (s, l) { return s + (besoinsOuverts(l) ? (l.pistes || []).length : 0); }, 0);
+        var nbPistes = g.lignes.reduce(function (s, l) { return s + (besoinsOuverts(l) ? pistesActives(l).length : 0); }, 0);
         h += '<tr class="sof-grp" data-groupe="' + esc(cleG) + '"><td colspan="9" style="background:' + FONDS_NIVEAU[niv] + ';border-left:5px solid ' + COULEURS_NIVEAU[niv] + ';">' +
           '<span style="display:inline-block;width:16px;color:#555;">' + (ouvert ? '▼' : '▶') + '</span> ' +
           '<input type="checkbox" title="Sélectionner les lignes de cette commande pour l\'export" data-sel="' + esc(g.lignes.map(function (l) { return l.idLigne; }).join(',')) + '"' +
@@ -2423,7 +2485,7 @@
   function rendreMenuFamilles() {
     var nb = {};
     etat.donnees.cfNonRattachees.forEach(function (c) {
-      if (etat.cfToutes || c.ouverte || c.pistes.length) { nb[c.famille] = (nb[c.famille] || 0) + 1; }
+      if ((etat.cfToutes || c.ouverte || c.pistes.length) && !estStock(c)) { nb[c.famille] = (nb[c.famille] || 0) + 1; }
     });
     refs.menufamilles.innerHTML =
       '<div style="margin-bottom:6px;"><b>Familles d\'articles affichées</b>' +
@@ -2444,10 +2506,12 @@
     rendreMenuFamilles();
     var nbFamilles = familles().filter(familleCochee).length;
     refs.lblfamilles.querySelector('[data-r="familles"]').textContent = 'Familles (' + nbFamilles + ') ▾';
+    var nbStock = 0;
     var liste = etat.donnees.cfNonRattachees.filter(function (c) {
       if (!familleCochee(c.famille)) { return false; }
       if (!etat.cfToutes && !c.ouverte && !c.pistes.length) { return false; }
       if (etat.commercial !== '*' && c.pistes.length && !c.pistes.some(function (p) { return commercialDe[p.idLigneOF] === etat.commercial; })) { return false; }
+      if (estStock(c) && !etat.cfStockVisibles) { nbStock++; return false; }
       if (rq) {
         var t = ['cf ' + c.cf, c.fournisseur, c.referenceCF, c.commentaire, c.article, c.motif].concat(c.pistes.map(function (p) { return 'of ' + p.of + ' cde ' + p.commande; })).join(' ').toLowerCase();
         if (t.indexOf(rq) === -1) { return false; }
@@ -2458,11 +2522,12 @@
       'Lignes de CF sans affectation à un OF (ou affectées à une phase hors liste). Par défaut : lignes en cours, et lignes clôturées ayant une piste. ' +
       'Les <b>pistes</b> sont indicatives : à vérifier, puis rattacher la CF dans Foxyz si c\'est la bonne. Le filtre commercial ne garde que les lignes dont une piste concerne ce commercial (les lignes sans piste restent visibles).</div>';
     h += '<table style="border-collapse:collapse;width:100%;"><thead><tr>' +
-      ['CF', 'Fournisseur', 'Article', 'Délai / état', 'Commentaire CF', 'Problème', 'Pistes de rattachement'].map(function (c) { return '<th>' + c + '</th>'; }).join('') +
+      ['CF', 'Fournisseur', 'Article', 'Délai / état', 'Commentaire CF', 'Problème', 'Pistes de rattachement', ''].map(function (c) { return '<th>' + c + '</th>'; }).join('') +
       '</tr></thead><tbody>';
-    if (!liste.length) { h += '<tr><td colspan="7" style="padding:30px;text-align:center;color:#777;">Aucune ligne de CF non rattachée à afficher.</td></tr>'; }
+    if (!liste.length) { h += '<tr><td colspan="8" style="padding:30px;text-align:center;color:#777;">Aucune ligne de CF non rattachée à afficher.</td></tr>'; }
     liste.forEach(function (c) {
-      h += '<tr>' +
+      var stock = estStock(c);
+      h += '<tr' + (stock ? ' style="opacity:0.55;"' : '') + '>' +
         '<td style="white-space:nowrap;">' + lien('../Formulaires/commande_fournisseur_rapide.php?id_cf=' + c.cf, 'CF ' + c.cf) + '<div style="color:#999;font-size:11px;">' + esc(c.referenceCF) + '</div></td>' +
         '<td>' + esc(c.fournisseur) + '</td>' +
         '<td>' + esc(c.article) + '<div style="color:#999;font-size:11px;">' + esc(c.famille) + '</div></td>' +
@@ -2472,8 +2537,15 @@
         '<td style="min-width:240px;">' + (c.pistes.length ? c.pistes.map(function (p) {
           return '<div class="sof-item">' + lien('../Formulaires/avancement_of.php?id_of=' + p.idOf, 'OF ' + p.of) + ' (Cde ' + esc(p.commande) + ') — ' + esc(p.texte) + '</div>';
         }).join('') : '<span style="color:#999;">—</span>') + '</td>' +
+        '<td style="white-space:nowrap;">' + (stock
+          ? '<i style="font-size:11px;">pour stock</i><span class="sof-mini" data-reactiver="' + esc(cleStock(c)) + '">réactiver</span>'
+          : '<span class="sof-mini" data-ignorer="' + esc(cleStock(c)) + '" data-raison="stock" title="CF passée pour du stock : ne plus la lister ni la proposer en piste">stock</span>') + '</td>' +
         '</tr>';
     });
+    if (nbStock || etat.cfStockVisibles) {
+      h += '<tr><td colspan="8" style="padding:8px;color:#777;font-size:12px;"><span class="sof-mini" data-cfstock-voir="1">' +
+        (etat.cfStockVisibles ? 'masquer les lignes pour stock' : 'afficher les ' + nbStock + ' ligne(s) marquée(s) pour stock') + '</span></td></tr>';
+    }
     h += '</tbody></table>';
     refs.corps.innerHTML = h;
   }
@@ -2506,6 +2578,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.12');
+    console.log('[Foxyz-suivi-of] pret v1.3.16');
   });
 })();
