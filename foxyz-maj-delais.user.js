@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — MAJ délais commandes
 // @namespace    mecanickel
-// @version      1.0
+// @version      1.1
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. Écriture réelle du délai négocié (TEMP et PROD), avec contrôle de concurrence et relecture.
@@ -44,6 +44,12 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.1 - 2026-12-03 - Confort de saisie :
+ *        - liste des motifs modifiable dans l'outil (bouton « Motifs… » : un motif
+ *          par ligne), enregistrée dans le navigateur ; « Autre… » toujours proposé ;
+ *        - navigation au clavier visible : contour orange sur le champ actif
+ *          (Foxyz masque le contour de focus) ; Entrée dans un champ de la barre
+ *          bleue = « Appliquer ».
  *  1.0 - 2026-12-03 - Passage PROD validé par Bastien (tests TEMP verts, cf.
  *        tests/TESTS_TEMP_v0.3.md) : ECRITURE_PROD_AUTORISEE = true. Aucun
  *        autre changement de comportement ; en PROD l'écriture reste confirmée
@@ -108,9 +114,38 @@
 
   var SANS_COMMERCIAL = 'Commercial inconnu';
 
-  /** Motifs proposés (le dernier, « Autre… », ouvre un champ texte libre). */
-  var MOTIFS = ['Retard fournisseur', 'Charge atelier', 'Demande client', 'Attente info client', 'Autre…'];
+  /**
+   * Motifs proposés par défaut. La liste se modifie dans l'outil (bouton « Motifs… ») :
+   * elle est alors enregistrée dans le navigateur et remplace celle-ci.
+   * « Autre… » (texte libre) est toujours ajouté en dernier.
+   */
+  var MOTIFS_DEFAUT = ['Retard fournisseur', 'Charge atelier', 'Demande client', 'Attente info client'];
   var MOTIF_AUTRE = 'Autre…';
+  var MOTIFS_MAX = 40;          // nombre maximum de motifs
+  var MOTIF_LONGUEUR_MAX = 60;  // caractères par motif
+
+  /**
+   * Texte saisi dans l'éditeur (un motif par ligne) -> liste propre :
+   * espaces retirés, lignes vides et doublons (sans tenir compte des majuscules)
+   * supprimés, « Autre » retiré (toujours ajouté automatiquement), longueur bornée.
+   */
+  function nettoyerMotifs(texte) {
+    var vus = {}, res = [];
+    String(texte || '').split(/\r?\n/).forEach(function (ligne) {
+      var m = propre(ligne).slice(0, MOTIF_LONGUEUR_MAX);
+      var cle = m.toLowerCase();
+      if (!m || /^autre\s*(…|\.\.\.)?$/i.test(m) || vus[cle] || res.length >= MOTIFS_MAX) { return; }
+      vus[cle] = true;
+      res.push(m);
+    });
+    return res;
+  }
+
+  /** Liste affichée : motifs personnalisés (sinon par défaut) + « Autre… ». */
+  function listeMotifs(perso) {
+    var base = perso && perso.length ? perso : MOTIFS_DEFAUT;
+    return base.concat([MOTIF_AUTRE]);
+  }
 
   /** Arrêt de l'écriture après ce nombre d'échecs consécutifs (erreur systémique). */
   var ECHECS_MAX = 3;
@@ -823,7 +858,10 @@
     '#foxyz_maj_delais .mjd-msg{font-size:11px;margin-top:2px;}',
     '#foxyz_maj_delais .mjd-badge{display:inline-block;font-size:11px;border-radius:8px;padding:1px 6px;margin-left:4px;}',
     '#foxyz_maj_delais input[type=date],#foxyz_maj_delais select,#foxyz_maj_delais input[type=search],#foxyz_maj_delais input[type=number],#foxyz_maj_delais input.mjd-texte{font-size:13px;padding:3px 5px;width:auto !important;}',
-    '#foxyz_maj_delais .mjd-barre{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}'
+    '#foxyz_maj_delais .mjd-barre{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}',
+    // Foxyz efface le contour de focus (:focus-visible { outline: none }) : sans lui,
+    // on ne voit pas où l'on est quand on navigue avec Tab.
+    '#foxyz_maj_delais :focus-visible{outline:2px solid ' + COULEUR + ' !important;outline-offset:1px;}'
   ].join(NL);
 
   function style(el, css) { el.style.cssText = css; return el; }
@@ -838,8 +876,33 @@
     return new Date(a.getFullYear(), a.getMonth(), a.getDate());
   }
 
+  // ---------------------------------------------------------------- motifs personnalisés
+
+  var CLE_MOTIFS = 'foxyz_maj_delais_motifs';
+
+  /** Motifs enregistrés dans ce navigateur (null si aucun ou stockage indisponible). */
+  function lireMotifsPerso() {
+    try {
+      var v = JSON.parse(localStorage.getItem(CLE_MOTIFS) || 'null');
+      return Array.isArray(v) ? nettoyerMotifs(v.join(NL)) : null;
+    } catch (e) { return null; }
+  }
+
+  /** Enregistre la liste (null = revenir aux motifs par défaut). Renvoie false si impossible. */
+  function enregistrerMotifsPerso(liste) {
+    try {
+      if (liste && liste.length) { localStorage.setItem(CLE_MOTIFS, JSON.stringify(liste)); } else { localStorage.removeItem(CLE_MOTIFS); }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  var motifsActifs = listeMotifs(lireMotifsPerso());
+
   function optionsMotif(choisi) {
-    return '<option value="">—</option>' + MOTIFS.map(function (m) {
+    var liste = motifsActifs.slice();
+    // Motif déjà choisi sur une ligne mais retiré de la liste depuis : on le garde affiché.
+    if (choisi && liste.indexOf(choisi) === -1) { liste.splice(liste.length - 1, 0, choisi); }
+    return '<option value="">—</option>' + liste.map(function (m) {
       return '<option' + (m === choisi ? ' selected' : '') + '>' + esc(m) + '</option>';
     }).join('');
   }
@@ -858,7 +921,7 @@
     entete.innerHTML =
       '<b style="color:' + COULEUR + ';font-size:16px;">MAJ délais commandes</b>' +
       '<span data-r="env" title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
-      (SIMULATION ? '<span title="Écriture bloquée sur PROD (ECRITURE_PROD_AUTORISEE = false)" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.0 — SIMULATION (PROD verrouillé)</span>' : '<span title="Les délais validés sont réellement écrits dans Foxyz ' + ENV + '" style="background:' + couleurEnv + ';color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.0 — ÉCRITURE RÉELLE</span>') +
+      (SIMULATION ? '<span title="Écriture bloquée sur PROD (ECRITURE_PROD_AUTORISEE = false)" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.1 — SIMULATION (PROD verrouillé)</span>' : '<span title="Les délais validés sont réellement écrits dans Foxyz ' + ENV + '" style="background:' + couleurEnv + ';color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.1 — ÉCRITURE RÉELLE</span>') +
       '<label>Commercial <select data-r="commercial"></select></label>' +
       '<label>Horizon <select data-r="horizon">' +
         '<option value="fin_mois">Fin du mois</option>' +
@@ -872,6 +935,7 @@
       '<label><input type="checkbox" data-r="retards" checked> Inclure les retards</label>' +
       '<input type="search" data-r="recherche" placeholder="Rechercher (client, cde, LC, article…)" style="width:240px;">' +
       '<span style="flex:1"></span>' +
+      '<button data-r="btnmotifs" class="mjd-btn" title="Modifier la liste des motifs de décalage">Motifs…</button>' +
       '<button data-r="actualiser" class="mjd-btn">Actualiser</button>' +
       '<span data-r="fermer" title="Fermer" style="cursor:pointer;font-weight:bold;font-size:20px;color:#888;padding:0 6px;">✕</span>' +
       '<div data-r="compteurs" style="flex-basis:100%;font-weight:bold;"></div>' +
@@ -882,6 +946,24 @@
     boite.appendChild(bandeau);
     var info = style(document.createElement('div'), 'display:none;padding:6px 14px;background:#FFF8E1;color:#6D4C00;border-bottom:1px solid #FFE082;white-space:pre-wrap;font-size:12px;');
     boite.appendChild(info);
+    // Éditeur de la liste des motifs (ouvert par le bouton « Motifs… »).
+    var editeurMotifs = style(document.createElement('div'), 'display:none;padding:8px 14px;background:#FFF3E0;border-bottom:1px solid #FFCC80;font-size:12px;');
+    editeurMotifs.innerHTML =
+      '<div style="font-weight:bold;margin-bottom:4px;">Motifs de décalage : un motif par ligne</div>' +
+      '<div class="mjd-barre" style="align-items:flex-start;">' +
+        '<textarea data-r="motifs_texte" rows="8" style="width:320px !important;font-size:13px;padding:4px;"></textarea>' +
+        '<div style="display:flex;flex-direction:column;gap:6px;">' +
+          '<button class="mjd-princ" data-m="enregistrer">Enregistrer</button>' +
+          '<button class="mjd-btn" data-m="annuler">Annuler</button>' +
+          '<button class="mjd-btn" data-m="defaut">Remettre les motifs par défaut</button>' +
+        '</div>' +
+        '<div class="mjd-gris" style="max-width:380px;font-size:12px;">« Autre… » (texte libre) reste toujours proposé en dernier.<br>' +
+          'L\'ordre des lignes est l\'ordre de la liste. Doublons et lignes vides sont ignorés.<br>' +
+          'La liste est enregistrée dans ce navigateur : chaque poste (Bastien, Anthony) a la sienne.<br>' +
+          'Les motifs déjà choisis sur des lignes restent valables.</div>' +
+      '</div>' +
+      '<div data-r="motifs_msg" style="color:#B71C1C;margin-top:4px;"></div>';
+    boite.appendChild(editeurMotifs);
     // Aide (visible tant qu'aucune ligne n'est sélectionnée) : rend les actions groupées repérables.
     var aideSel = style(document.createElement('div'), 'display:none;padding:5px 14px;background:#F5F9FF;color:#5C6B7A;border-bottom:1px solid #E3F2FD;font-size:12px;');
     aideSel.textContent = 'Modifier plusieurs lignes d\'un coup : cochez-les (colonne de gauche ; Maj+clic coche toute une plage, ' +
@@ -939,11 +1021,48 @@
     };
     q('fermer').onclick = fermerPanneau;
 
+    // Éditeur des motifs.
+    var motifsTexte = q('motifs_texte'), motifsMsg = q('motifs_msg');
+    q('btnmotifs').onclick = function () {
+      var ouvert = editeurMotifs.style.display !== 'none';
+      if (ouvert) { editeurMotifs.style.display = 'none'; return; }
+      motifsTexte.value = motifsActifs.filter(function (m) { return m !== MOTIF_AUTRE; }).join(NL);
+      motifsMsg.textContent = '';
+      editeurMotifs.style.display = '';
+      motifsTexte.focus();
+    };
+    editeurMotifs.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-m]');
+      if (!b) { return; }
+      var action = b.getAttribute('data-m');
+      if (action === 'annuler') { editeurMotifs.style.display = 'none'; return; }
+      if (action === 'defaut') { motifsTexte.value = MOTIFS_DEFAUT.join(NL); return; }
+      var liste = nettoyerMotifs(motifsTexte.value);
+      if (!liste.length) { motifsMsg.textContent = 'Liste vide : saisissez au moins un motif, ou cliquez « Remettre les motifs par défaut ».'; return; }
+      // Liste identique aux motifs par défaut : on n'enregistre rien (suivra les futurs défauts).
+      var estDefaut = liste.join(NL) === MOTIFS_DEFAUT.join(NL);
+      if (!enregistrerMotifsPerso(estDefaut ? null : liste)) {
+        motifsMsg.textContent = 'Enregistrement impossible dans ce navigateur (stockage bloqué) : la liste ne vaut que jusqu\'à la fermeture de l\'onglet.';
+      } else {
+        editeurMotifs.style.display = 'none';
+      }
+      motifsActifs = listeMotifs(liste);
+      r.gMotif.innerHTML = optionsMotif(r.gMotif.value);
+      if (etat.mode === 'saisie' && etat.donnees) { rendre(); }
+    });
+
     // Barre d'actions groupées.
     r.gMotif.onchange = function () { r.gMotifTexte.style.display = r.gMotif.value === MOTIF_AUTRE ? '' : 'none'; };
     barreSel.addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-g]');
       if (b) { actionGroupee(b.getAttribute('data-g')); }
+    });
+    // Entrée dans un champ de la barre = clic sur son bouton « Appliquer ».
+    barreSel.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter') { return; }
+      var nom = ev.target.getAttribute('data-r');
+      var action = { g_date: 'fixer', g_jours: 'decaler', g_motif: 'motif', g_motif_texte: 'motif' }[nom];
+      if (action) { ev.preventDefault(); actionGroupee(action); }
     });
 
     // Tableau : liens, cases, saisies, motifs (délégation d'événements).
@@ -1041,6 +1160,7 @@
   /** Échap : tout désélectionner, si le panneau est ouvert, en saisie, avec une sélection. */
   function toucheEchap(ev) {
     if (ev.key !== 'Escape' || !refs || etat.mode !== 'saisie') { return; }
+    if (ev.target && ev.target.tagName === 'TEXTAREA') { return; } // Échap dans l'éditeur de motifs
     if (!Object.keys(etat.selection).length) { return; }
     ev.preventDefault();
     actionGroupee('aucun');
@@ -1517,6 +1637,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'maj_delais', label: 'MAJ délais commandes', icone: 'DL', categorie: 'saisie', onOpen: ouvrirPanneau });
     traiterHash();
-    console.log('[Foxyz-delais] pret v1.0 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
+    console.log('[Foxyz-delais] pret v1.1 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
   });
 })();

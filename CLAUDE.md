@@ -20,6 +20,7 @@ Ce dossier est un repo Git et la **seule source de vérité** des userscripts Fo
 | `foxyz-pointages.user.js` | Extraction pointages vers JSON |
 | `foxyz-calculette.user.js` | Calculette temps & prix (100 % local) |
 | `foxyz-maj-delais.user.js` | MAJ délais commandes (délai négocié des lignes en cours) |
+| `foxyz-retours-fournisseurs.user.js` | Retours fournisseurs : tri des retours de consultation et AR de commande fournisseur (lecture seule en v0.1) |
 
 ## Documentation par outil
 Le point d'entrée de chaque outil est **son dossier**, à côté de `_GitHub/` (`../../<dossier>/`). Chaque dossier a un `CLAUDE.md` qui renvoie vers le script de ce repo. Si tu es lancé depuis le repo, lis le `CLAUDE.md` de l'outil concerné avant de le modifier (et demande lequel si la demande ne le nomme pas).
@@ -32,6 +33,7 @@ Le point d'entrée de chaque outil est **son dossier**, à côté de `_GitHub/` 
 | Dossier Push commandes | `../../Création Dossier Cmde/` (CLAUDE.md, README.md, diagnostics/) |
 | Hub, Calculette | `../../Hub pour outils Foxyz/` |
 | MAJ délais commandes | `../../Outil MAJ délais commandes Foxyz/` (CLAUDE.md, RAPPORT_PHASE1.md, CAHIER_DES_CHARGES.md, tests/) |
+| Retours fournisseurs | `../../Outil Traitement mail fournisseurs/` (CLAUDE.md, MISSION.md, RAPPORT.md, tests/) |
 
 Les données de chaque outil (Excel, exports, diagnostics bruts, docs) restent dans le dossier de l'outil, hors repo. Seuls les scripts et `tests/` sont versionnés ici.
 
