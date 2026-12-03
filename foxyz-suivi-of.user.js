@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.4
+// @version      1.3.5
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -37,6 +37,10 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.5 - 2026-12-03 - OF à plusieurs lignes (ex. OF 852) : une CF ou une consultation affectée
+ *          à une phase (LOP) va sur la ligne d'OF qui porte cette phase, plus sur toutes.
+ *          Fiche CF issue d'une consultation (« AF. 349 / LCONS. 507 : REF ( … ) ») :
+ *          référence d'article lue.
  *  1.3.4 - 2026-12-03 - Affectation à un OF sur une phase « FR. 0 » ou négative (besoin non
  *          prévu, pas d'industrialisation : CF 444, 460, 468, 479) = rattachement valide :
  *          la CF compte pour l'OF et n'est plus listée « non rattachée ». CF internes
@@ -276,6 +280,21 @@
     return d;
   }
 
+  /** N° de LOP (ligne d'opération = phase d'OF) cités dans un texte, ex. « FR. 2453 / LOP. 2841 ». */
+  function lopsDe(texte) {
+    var res = [], re = /\bLOP\.\s*(\d+)/g, m;
+    while ((m = re.exec(String(texte || '')))) { if (res.indexOf(m[1]) === -1) { res.push(m[1]); } }
+    return res;
+  }
+
+  /** Lignes candidates dont une phase (LOP) est citée dans les textes d'affectation. */
+  function parLop(cands, textes) {
+    var lops = [];
+    textes.forEach(function (t) { lopsDe(t).forEach(function (n) { lops.push(n); }); });
+    if (!lops.length) { return []; }
+    return cands.filter(function (l) { return (l.lops || []).some(function (n) { return lops.indexOf(n) !== -1; }); });
+  }
+
   /** Référence d'article d'un libellé « REF (DÉSIGNATION) ». */
   function refArticle(libelle) {
     return majuscule(String(libelle || '').split(' (')[0]);
@@ -355,7 +374,8 @@
         repere: propre(c[idx.repere].textContent),
         quantite: propre(c[idx.quantite].textContent),
         besoins: besoins,
-        cfs: cfs
+        cfs: cfs,
+        lops: lopsDe(tr.textContent)
       });
     });
     return lignes;
@@ -491,14 +511,17 @@
     var champ;
     while ((champ = doc.querySelector('#id_ligne_commande_fournisseur_' + n))) {
       var article = propre((doc.querySelector('#id_article_fournisseur_commande_fournisseur_' + n) || {}).value);
-      var mRef = article.match(/^AF\.\s*\d+\s*:\s*(.*?)\s*\(/) || article.match(/^AF\.\s*\d+\s*:\s*(.*)$/);
+      // « AF. 349 : REF ( DÉSIG ) » ou, issue d'une consultation, « AF. 349 / LCONS. 507 : REF ( DÉSIG ) ».
+      var PREFIXE_AF = /^AF\.\s*\d+(?:\s*\/\s*LCONS\.\s*\d+)?\s*:\s*/;
+      var sansPrefixe = article.replace(PREFIXE_AF, '');
+      var mRef = PREFIXE_AF.test(article) ? (sansPrefixe.match(/^(.*?)\s*\(/) || [sansPrefixe, sansPrefixe]) : null;
       var textes = [];
       Array.prototype.forEach.call(doc.querySelectorAll('input[id^="affectation_' + n + '_"]'), function (i) {
         if (propre(i.value)) { textes.push(propre(i.value)); }
       });
       lignes.push({
         idLigne: champ.value,
-        article: article.replace(/^AF\.\s*\d+\s*:\s*/, ''),
+        article: sansPrefixe,
         reference: mRef ? majuscule(mRef[1]) : '',
         ofs: aff[champ.value] || [],
         affectations: textes
@@ -619,7 +642,9 @@
           var dejaListee = cands.some(function (l) { return l.cfs.some(function (c) { return c.cf === idCf; }); });
           if (dejaListee && !cloturee) { return; }
           var cibles = cands;
-          if (cands.length > 1) {
+          if (cands.length > 1 && parLop(cands, textes).length) {
+            cibles = parLop(cands, textes);
+          } else if (cands.length > 1) {
             var parRef = cands.filter(function (l) { return lc.reference && l.besoins.some(function (b) { return b.reference === lc.reference; }); });
             var citant = cands.filter(function (l) { return l.cfs.some(function (c) { return c.cf === idCf; }); });
             cibles = parRef.length ? parRef : (citant.length ? citant : cands);
@@ -674,8 +699,14 @@
       if (res[l.idLigne].indexOf(c) === -1) { res[l.idLigne].push(c); }
     }
     consultations.forEach(function (c) {
+      // OF à plusieurs lignes : la phase (LOP) affectée désigne la ligne d'OF.
+      c.cibles.of.forEach(function (of) {
+        var cands = lignes.filter(function (l) { return l.of === of; });
+        var textes = (c.cibles.textes || []).filter(function (t) { var m = t.match(/\bOF\.\s*(\d+)/); return !!m && m[1] === of; });
+        var fines = cands.length > 1 ? parLop(cands, textes) : [];
+        (fines.length ? fines : cands).forEach(function (l) { ajoute(l, c); });
+      });
       lignes.forEach(function (l) {
-        if (c.cibles.of.indexOf(l.of) !== -1) { ajoute(l, c); }
         if (l.commande && c.cibles.commande.indexOf(l.commande) !== -1) { ajoute(l, c); }
       });
       (c.cibles.lignesDevis || []).forEach(function (ld) {
@@ -2237,6 +2268,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.4');
+    console.log('[Foxyz-suivi-of] pret v1.3.5');
   });
 })();
