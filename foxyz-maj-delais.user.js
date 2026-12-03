@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — MAJ délais commandes
 // @namespace    mecanickel
-// @version      1.1
+// @version      1.3
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. Écriture réelle du délai négocié (TEMP et PROD), avec contrôle de concurrence et relecture.
@@ -28,7 +28,17 @@
  *        tableau Commande : commande -> commercial (+ détail si colonnes présentes).
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
  *
- *  Écriture (fonction ecrireDelai, SEULE fonction qui envoie un POST) :
+ *  Note du motif (v1.2+, TEMP seulement tant que NOTE_PROD_AUTORISEE = false) :
+ *    posterFormulaire(), appelée uniquement par enregistrerDiscussion() et posterMessage() :
+ *    POST ../Lien_bdd/enregistrer_discussion.php (création de la discussion
+ *         « Suivi des délais » de la commande si absente, ou ajout de participants) ;
+ *    POST ../Lien_bdd/enregistrer_discussion_message.php (un message par commande).
+ *    basculerCloture() : GET ../Lien_bdd/enregistrer_discussion.php?id_discussion=N&fin_relle=oui|non
+ *         (boutons natifs Clôturer / Rouvrir ; la clôture ne supprime aucun message).
+ *    Mêmes requêtes que les boutons natifs d'une discussion. Aucun message n'est
+ *    jamais supprimé ni modifié par l'outil (historique conservé).
+ *
+ *  Écriture du délai (fonction ecrireDelai) :
  *    POST ../Lien_bdd/modifier_ligne_commande.php?id_ligne=<LC>
  *         date_saisi_info=<AAAA-M-J H:M:S>&delai_<LC>=<AAAA-MM-JJ>
  *    = le bouton natif « Enregistrer » d'une ligne de la revue de masse.
@@ -44,6 +54,24 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3 - 2026-12-03 - Participants et clôture de la discussion « Suivi des délais » (TEMP uniquement) :
+ *        - bouton « Participants… » : liste réglable des salariés que l'outil peut proposer de
+ *          prévenir (vide par défaut, enregistrée dans ce navigateur) ;
+ *        - aperçu : « Prévenir aussi » (cases décochées par défaut). Une personne cochée est
+ *          ajoutée comme participant de la discussion (notifiée, peut répondre) ; la discussion
+ *          est rouverte si besoin et laissée ouverte ;
+ *        - quand l'utilisateur est le seul participant, la discussion est clôturée après le
+ *          message : elle reste visible dans la revue d'exigence, avec tous ses messages, mais
+ *          sort de la liste « En cours » du fil de discussion ;
+ *        - aucun message n'est jamais supprimé (historique conservé).
+ *  1.2 - 2026-12-03 - Note du motif dans Foxyz (TEMP uniquement, NOTE_PROD_AUTORISEE = false) :
+ *        - après écriture et relecture, un message par commande dans sa discussion
+ *          « Suivi des délais » (créée si absente ; participant : l'utilisateur seul,
+ *          affectation : la commande seule) : « - LC n désignation : ancien → nouveau (motif) » ;
+ *        - message vérifié par relecture de la revue d'exigence ; un échec de note ne
+ *          change pas le statut des délais ;
+ *        - case « Noter dans Foxyz » dans l'aperçu (cochée par défaut), résumé des notes
+ *          dans le rapport, colonne note_foxyz dans le journal CSV.
  *  1.1 - 2026-12-03 - Confort de saisie :
  *        - liste des motifs modifiable dans l'outil (bouton « Motifs… » : un motif
  *          par ligne), enregistrée dans le navigateur ; « Autre… » toujours proposé ;
@@ -599,6 +627,191 @@
     });
   }
 
+  // ---------------------------------------------------------------- note dans Foxyz (discussion par commande)
+
+  /** Titre de la discussion réutilisée sur chaque commande. */
+  var TITRE_DISCUSSION = 'Suivi des délais';
+  var SANS_MOTIF = 'motif non renseigné';
+
+  /**
+   * Texte du message posté dans la discussion de la commande, pour ses lignes
+   * écrites avec succès (une ligne de texte par ligne de commande).
+   */
+  function texteNote(resultats) {
+    var lignes = ['Délais modifiés (outil MAJ délais) :'];
+    resultats.forEach(function (r) {
+      var l = r.mod.ligne;
+      var desig = propre(l.designation).slice(0, 70);
+      lignes.push('- LC ' + l.lc + (desig ? ' ' + desig : '') + ' : ' +
+        (r.mod.ancien ? formatDate(r.mod.ancien) : 'vide') + ' → ' + formatDate(r.mod.nouveau) +
+        ' (' + (r.mod.motif || SANS_MOTIF) + ')');
+    });
+    return lignes.join(NL);
+  }
+
+  /** Regroupe les résultats OK par commande (ordre de première apparition). */
+  function regrouperParCommande(resultats) {
+    var ordre = [], groupes = {};
+    resultats.forEach(function (r) {
+      if (r.statut !== 'OK') { return; }
+      var c = String(r.mod.ligne.commande);
+      if (!groupes[c]) { groupes[c] = []; ordre.push(c); }
+      groupes[c].push(r);
+    });
+    return ordre.map(function (c) { return { commande: c, resultats: groupes[c] }; });
+  }
+
+  /**
+   * Revue d'exigence d'une commande : id de la discussion dont le titre est
+   * TITRE_DISCUSSION (la plus ancienne s'il y en a plusieurs), sinon null.
+   * Dès qu'elle a des messages, Foxyz affiche « <titre> (Prénom NOM) » : suffixe accepté.
+   */
+  function trouverDiscussion(docRevue, titre) {
+    var ids = [];
+    docRevue.querySelectorAll('[id^="discussion_"]').forEach(function (b) {
+      var m = b.id.match(/^discussion_(\d+)$/);
+      var t = b.querySelector('.titre_communication');
+      var texte = t ? propre(t.textContent) : '';
+      if (m && (texte === titre || texte.indexOf(titre + ' (') === 0)) { ids.push(parseInt(m[1], 10)); }
+    });
+    ids.sort(function (a, b) { return a - b; });
+    return ids.length ? String(ids[0]) : null;
+  }
+
+  /**
+   * Formulaire natif discussion.php?affectation_0=CDE. <id> : son script remplit le
+   * participant (utilisateur connecté, « 3 : Bastien BARBIER ») et l'affectation
+   * commande (« CDE. 29 : 4400245993 (GUERLAIN ) »). On relit ces deux valeurs.
+   */
+  function valeursFormulaireDiscussion(html, idCommande) {
+    var p = String(html).match(/\$\('#affectation_0'\)\.val\('([^']+)'\)/);
+    var a = String(html).match(/\$\('#affectation_aff__0'\)\.val\('([^']+)'\)/);
+    if (!p || !/^\d+ : /.test(p[1])) { throw new Error('participant introuvable dans le formulaire de discussion'); }
+    if (!a || a[1].indexOf('CDE. ' + idCommande + ' ') !== 0) { throw new Error('commande ' + idCommande + ' introuvable dans le formulaire de discussion'); }
+    return { participant: p[1], affectation: a[1] };
+  }
+
+  function corpsFormulaire(paires) {
+    return paires.map(function (kv) { return kv[0] + '=' + encodeURIComponent(kv[1]); }).join('&');
+  }
+
+  /**
+   * Corps de enregistrer_discussion.php pour une création (mêmes champs que file_post du
+   * formulaire natif). invites (v1.3, facultatif) : participants ajoutés après l'utilisateur,
+   * au format natif « 4 : Anthony BAILLY (interne) ».
+   */
+  function corpsCreationDiscussion(maintenant, titre, valeurs, invites) {
+    var paires = [['date_saisi_info', dateSaisiInfo(maintenant)], ['id_discussion', '0'], ['titre_discussion', titre],
+      ['client_entreprise', 'Non'], ['affectation_0', valeurs.participant]];
+    (invites || []).forEach(function (v, i) { paires.push(['affectation_' + (i + 1), v]); });
+    paires.push(['affectation_aff__0', valeurs.affectation]);
+    return corpsFormulaire(paires);
+  }
+
+  // ---------------------------------------------------------------- participants et clôture (v1.3)
+
+  /**
+   * Id salarié d'une valeur de participant : « EMP. 3 : Bastien BARBIER » (discussion
+   * enregistrée), « 3 : Bastien BARBIER » (formulaire de création), « 4 : Anthony BAILLY
+   * (interne) » (liste des intervenants) => « 3 », « 4 ». Contact externe ou autre => null.
+   */
+  function idEmploye(valeur) {
+    var v = propre(valeur);
+    if (/\(externe\)$/.test(v)) { return null; }
+    var m = v.match(/^(?:EMP\.\s*)?(\d+)\s*:\s*\S/);
+    return m ? m[1] : null;
+  }
+
+  /** Nom affiché d'un participant : « 4 : Anthony BAILLY (interne) » => « Anthony BAILLY ». */
+  function nomParticipant(valeur) {
+    var m = propre(valeur).match(/^(?:EMP\.\s*)?\d+\s*:\s*(.+?)(?:\s*\(interne\))?$/);
+    return m ? m[1] : propre(valeur);
+  }
+
+  /** Liste native ../Listes/liste_intervenant.php : salariés internes seulement, [{ id, nom, valeur }]. */
+  function parserIntervenants(docListe) {
+    var vus = {}, liste = [];
+    docListe.querySelectorAll('.reponse_a_prendre').forEach(function (e) {
+      var v = propre(e.textContent);
+      var m = v.match(/^(\d+) : (.+) \(interne\)$/);
+      if (!m || vus[m[1]]) { return; }
+      vus[m[1]] = true;
+      liste.push({ id: m[1], nom: m[2], valeur: v });
+    });
+    return liste;
+  }
+
+  /** Participants enregistrés : valeurs « N : Nom (interne) » seulement, sans doublon d'id. */
+  function nettoyerParticipants(liste) {
+    var vus = {}, res = [];
+    (Array.isArray(liste) ? liste : []).forEach(function (v) {
+      v = propre(v);
+      var m = v.match(/^(\d+) : .+ \(interne\)$/);
+      if (!m || vus[m[1]]) { return; }
+      vus[m[1]] = true;
+      res.push(v);
+    });
+    return res;
+  }
+
+  /**
+   * Formulaire discussion.php?id_discussion=N d'une discussion existante : participants
+   * (#affectation_N), affectations (#affectation_aff__N), clôture (#date_cloture_discussion,
+   * présent seulement quand la discussion est clôturée).
+   */
+  function lireFormulaireDiscussion(docForm) {
+    function val(id) { var e = docForm.getElementById(id); return e ? propre(e.value) : ''; }
+    var participants = [], affectations = [];
+    docForm.querySelectorAll('input[id^="affectation_"]').forEach(function (i) {
+      var v = propre(i.value);
+      if (!v || v === 'a supprimer') { return; }
+      if (/^affectation_aff__\d+$/.test(i.id)) { affectations.push(v); } else if (/^affectation_\d+$/.test(i.id)) { participants.push(v); }
+    });
+    return {
+      id: val('id_discussion'), titre: val('titre_discussion'), clientEntreprise: val('client_entreprise') || 'Non',
+      participants: participants, affectations: affectations, cloturee: val('date_cloture_discussion') !== ''
+    };
+  }
+
+  /** Invités (valeurs) qui ne sont pas encore participants de la discussion. */
+  function participantsManquants(form, invites) {
+    var ids = form.participants.map(idEmploye);
+    return (invites || []).filter(function (v) { return ids.indexOf(idEmploye(v)) === -1; });
+  }
+
+  /** Vrai si l'utilisateur est le seul participant (personne d'autre ne peut répondre). */
+  function seulParticipant(form, moi) {
+    return form.participants.every(function (v) { return idEmploye(v) === String(moi); });
+  }
+
+  /**
+   * Corps de enregistrer_discussion.php pour réenregistrer une discussion existante avec des
+   * participants en plus (mêmes champs que le bouton Enregistrer natif ; testé sur TEMP :
+   * réenregistrer sans changement garde titre, participants et affectations).
+   */
+  function corpsMiseAJourDiscussion(maintenant, form, ajouts) {
+    var paires = [['date_saisi_info', dateSaisiInfo(maintenant)], ['id_discussion', form.id], ['titre_discussion', form.titre],
+      ['client_entreprise', form.clientEntreprise]];
+    form.participants.concat(ajouts || []).forEach(function (v, i) { paires.push(['affectation_' + i, v]); });
+    form.affectations.forEach(function (v, i) { paires.push(['affectation_aff__' + i, v]); });
+    return corpsFormulaire(paires);
+  }
+
+  /** Réponse de enregistrer_discussion.php : « success<id> » (lu ainsi par Foxyz). */
+  function idDiscussionCreee(reponse) {
+    var m = String(reponse || '').match(/success\s*(\d+)/);
+    return m ? m[1] : null;
+  }
+
+  /** Vérifie dans la revue relue que le bloc de la discussion contient bien le message. */
+  function notePresente(docRevue, idDiscussion, texte) {
+    var b = docRevue.getElementById('discussion_' + idDiscussion);
+    if (!b) { return false; }
+    var bloc = propre(b.textContent);
+    // Chaque ligne « - LC … » du message doit se retrouver (espaces normalisés).
+    return texte.split(NL).slice(1).every(function (ligne) { return bloc.indexOf(propre(ligne)) >= 0; });
+  }
+
   /** Comptes par statut : { OK, ECHEC, IGNOREE, 'NON TRAITEE' }. */
   function compterStatuts(resultats) {
     var c = { 'OK': 0, 'ECHEC': 0, 'IGNOREE': 0, 'NON TRAITEE': 0 };
@@ -624,14 +837,14 @@
   function genererCSV(resultats, meta) {
     var CRLF = String.fromCharCode(13, 10);
     var entetes = ['horodatage', 'environnement', 'utilisateur', 'commercial', 'commande', 'lc', 'client', 'designation',
-      'ancien_delai', 'nouveau_delai', 'motif', 'statut', 'detail'];
+      'ancien_delai', 'nouveau_delai', 'motif', 'statut', 'detail', 'note_foxyz'];
     var lignes = [entetes.join(';')];
     resultats.forEach(function (r) {
       var l = r.mod.ligne;
       lignes.push([
         horodatageTexte(meta.horodatage), meta.env + (meta.simulation ? ' (SIMULATION)' : ''), meta.utilisateur,
         l.commercial, l.commande, l.lc, l.client, l.designation,
-        formatDate(r.mod.ancien), formatDate(r.mod.nouveau), r.mod.motif, r.statut, r.detail
+        formatDate(r.mod.ancien), formatDate(r.mod.nouveau), r.mod.motif, r.statut, r.detail, r.note || ''
       ].map(celluleCSV).join(';'));
     });
     return lignes.join(CRLF) + CRLF;
@@ -775,6 +988,132 @@
   var TEST = { panne: null };
   if (environnement(location.hostname) === 'TEMP') { window.__mjd_test = TEST; }
 
+  // ---------------------------------------------------------------- note dans Foxyz (v1.2)
+
+  // Note du motif dans la discussion « Suivi des délais » de chaque commande.
+  // v1.2 : en test sur TEMP uniquement ; PROD activé seulement après validation de Bastien.
+  var NOTE_PROD_AUTORISEE = false;
+  var NOTE_ACTIVE = !SIMULATION && (environnement(location.hostname) === 'TEMP' || NOTE_PROD_AUTORISEE);
+
+  var URL_DISCUSSION = '/Lien_bdd/enregistrer_discussion.php';
+  var URL_MESSAGE = '/Lien_bdd/enregistrer_discussion_message.php';
+
+  function posterFormulaire(chemin, corps) {
+    return fetch(base() + chemin, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+      body: corps
+    }).then(function (r) {
+      if (!r.ok) { throw new Error('Foxyz a répondu ' + r.status); }
+      return r.text();
+    });
+  }
+
+  /** Seul POST vers enregistrer_discussion.php (création ou ajout de participants). Renvoie l'id lu dans « success<id> ». */
+  async function enregistrerDiscussion(corps) {
+    if (!NOTE_ACTIVE) { throw new Error('note Foxyz désactivée sur ' + environnement(location.hostname)); }
+    var rep = await posterFormulaire(URL_DISCUSSION, corps);
+    var id = idDiscussionCreee(rep);
+    if (!id) { throw new Error('enregistrement de la discussion : réponse inattendue (' + propre(rep).slice(0, 60) + ')'); }
+    return id;
+  }
+
+  /**
+   * Clôture (clore = true) ou rouvre une discussion : même requête que les boutons natifs
+   * « Clôturer » / « Rouvrir » (GET enregistrer_discussion.php?id_discussion=N&fin_relle=oui|non).
+   * Une discussion clôturée reste visible dans la revue d'exigence et accepte encore les
+   * messages ; elle sort seulement de la liste « En cours » du fil de discussion.
+   */
+  function basculerCloture(idDiscussion, clore) {
+    if (!NOTE_ACTIVE) { return Promise.reject(new Error('note Foxyz désactivée')); }
+    if (!/^\d+$/.test(String(idDiscussion))) { return Promise.reject(new Error('discussion invalide : ' + idDiscussion)); }
+    // Foxyz répond une page vide : pas de lireGET (qui y verrait une session expirée) ;
+    // le résultat est contrôlé ensuite en relisant le formulaire de la discussion.
+    return fetch(base() + URL_DISCUSSION + '?id_discussion=' + idDiscussion + '&fin_relle=' + (clore ? 'oui' : 'non'),
+      { method: 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(function (r) {
+        if (!r.ok) { throw new Error('Foxyz a répondu ' + r.status + ' (' + (clore ? 'clôture' : 'réouverture') + ' de la discussion)'); }
+        return r.text();
+      });
+  }
+
+  /** Relit le formulaire d'une discussion existante (GET). */
+  async function lireDiscussion(idDiscussion) {
+    var form = lireFormulaireDiscussion(lireDoc(await lireGET('/Formulaires/discussion.php?id_discussion=' + encodeURIComponent(idDiscussion))));
+    if (form.id !== String(idDiscussion)) { throw new Error('discussion n° ' + idDiscussion + ' illisible'); }
+    return form;
+  }
+
+  /**
+   * Poste un message dans une discussion (même requête que le bouton Envoyer natif).
+   * Retours à la ligne envoyés en <br/>, comme file_post() de Foxyz pour ses zones de texte
+   * (sinon la revue d'exigence colle toutes les lignes bout à bout).
+   */
+  function posterMessage(idDiscussion, texte) {
+    if (!NOTE_ACTIVE) { return Promise.reject(new Error('note Foxyz désactivée')); }
+    var html = texte.split(NL).join('<br/>');
+    return posterFormulaire(URL_MESSAGE, 'id_discussion=' + encodeURIComponent(idDiscussion) + '&id_message=0&message=' + encodeURIComponent(html));
+  }
+
+  /**
+   * Note d'une commande :
+   *   1. retrouve sa discussion « Suivi des délais » (ou la crée) ;
+   *   2. invites (v1.3) : personnes à prévenir, ajoutées comme participants (discussion
+   *      rouverte si elle était clôturée) ; vérifié par relecture ;
+   *   3. poste le message ;
+   *   4. si l'utilisateur est le seul participant, clôture la discussion (personne ne peut
+   *      répondre : inutile de la laisser « En cours ») ; sinon la laisse ouverte ;
+   *   5. relit la revue d'exigence pour vérifier que le message y figure.
+   * Renvoie { statut, detail }.
+   */
+  async function noterCommande(groupe, invites) {
+    var cde = String(groupe.commande);
+    if (!/^\d+$/.test(cde)) { throw new Error('commande invalide : ' + cde); }
+    var chemin = '/Formulaires/revue_contrat.php?id_commande=' + cde;
+    var id = trouverDiscussion(lireDoc(await lireGET(chemin)), TITRE_DISCUSSION), faits = [];
+    // Formulaire de création (lecture seule) : donne l'utilisateur connecté et l'affectation commande.
+    var valeurs = valeursFormulaireDiscussion(await lireGET('/Formulaires/discussion.php?affectation_0=' + encodeURIComponent('CDE. ' + cde)), cde);
+    var moi = idEmploye(valeurs.participant);
+    var aInviter = nettoyerParticipants(invites).filter(function (v) { return idEmploye(v) !== moi; });
+
+    if (!id) {
+      id = await enregistrerDiscussion(corpsCreationDiscussion(new Date(), TITRE_DISCUSSION, valeurs, aInviter));
+      faits.push('créée');
+    } else if (aInviter.length) {
+      var form = await lireDiscussion(id);
+      if (form.cloturee) {
+        await basculerCloture(id, false);
+        form = await lireDiscussion(id);
+        if (form.cloturee) { throw new Error('réouverture de la discussion n° ' + id + ' non confirmée'); }
+        faits.push('rouverte');
+      }
+      var manquants = participantsManquants(form, aInviter);
+      if (manquants.length) {
+        var idRep = await enregistrerDiscussion(corpsMiseAJourDiscussion(new Date(), form, manquants));
+        if (idRep !== String(id)) { throw new Error('ajout des participants : Foxyz a répondu la discussion n° ' + idRep + ' au lieu de ' + id); }
+      }
+    }
+    if (aInviter.length) {
+      var oublies = participantsManquants(await lireDiscussion(id), aInviter);
+      if (oublies.length) { throw new Error('participant(s) non ajouté(s) à la discussion n° ' + id + ' : ' + oublies.map(nomParticipant).join(', ')); }
+      faits.push('prévenu(s) : ' + aInviter.map(nomParticipant).join(', '));
+    }
+
+    var texte = texteNote(groupe.resultats);
+    await posterMessage(id, texte);
+
+    var etatDisc = await lireDiscussion(id);
+    if (!etatDisc.cloturee && seulParticipant(etatDisc, moi)) {
+      await basculerCloture(id, true);
+      faits.push((await lireDiscussion(id)).cloturee ? 'clôturée' : 'clôture non confirmée');
+    }
+
+    if (!notePresente(lireDoc(await lireGET(chemin)), id, texte)) {
+      return { statut: 'ECHEC', detail: 'message introuvable à la relecture (discussion n° ' + id + ')' };
+    }
+    return { statut: 'OK', detail: 'message ajouté dans la discussion n° ' + id + (faits.length ? ' (' + faits.join(' ; ') + ')' : '') };
+  }
+
   /** Écriture d'une modification du lot (réelle, ou simulée sur PROD). */
   function ecrireModification(mod) {
     if (SIMULATION) { return ecrireSimule(); }
@@ -898,6 +1237,24 @@
 
   var motifsActifs = listeMotifs(lireMotifsPerso());
 
+  // ---------------------------------------------------------------- personnes à prévenir (v1.3)
+
+  var CLE_PARTICIPANTS = 'foxyz_maj_delais_participants';
+
+  /** Personnes proposées dans l'aperçu (« 4 : Anthony BAILLY (interne) »), vide par défaut. */
+  function lireParticipantsProposes() {
+    try { return nettoyerParticipants(JSON.parse(localStorage.getItem(CLE_PARTICIPANTS) || '[]')); } catch (e) { return []; }
+  }
+
+  function enregistrerParticipantsProposes(liste) {
+    try {
+      if (liste.length) { localStorage.setItem(CLE_PARTICIPANTS, JSON.stringify(liste)); } else { localStorage.removeItem(CLE_PARTICIPANTS); }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  var participantsProposes = lireParticipantsProposes();
+
   function optionsMotif(choisi) {
     var liste = motifsActifs.slice();
     // Motif déjà choisi sur une ligne mais retiré de la liste depuis : on le garde affiché.
@@ -921,7 +1278,7 @@
     entete.innerHTML =
       '<b style="color:' + COULEUR + ';font-size:16px;">MAJ délais commandes</b>' +
       '<span data-r="env" title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
-      (SIMULATION ? '<span title="Écriture bloquée sur PROD (ECRITURE_PROD_AUTORISEE = false)" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.1 — SIMULATION (PROD verrouillé)</span>' : '<span title="Les délais validés sont réellement écrits dans Foxyz ' + ENV + '" style="background:' + couleurEnv + ';color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.1 — ÉCRITURE RÉELLE</span>') +
+      (SIMULATION ? '<span title="Écriture bloquée sur PROD (ECRITURE_PROD_AUTORISEE = false)" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.3 — SIMULATION (PROD verrouillé)</span>' : '<span title="Les délais validés sont réellement écrits dans Foxyz ' + ENV + '" style="background:' + couleurEnv + ';color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.3 — ÉCRITURE RÉELLE</span>') +
       '<label>Commercial <select data-r="commercial"></select></label>' +
       '<label>Horizon <select data-r="horizon">' +
         '<option value="fin_mois">Fin du mois</option>' +
@@ -936,6 +1293,7 @@
       '<input type="search" data-r="recherche" placeholder="Rechercher (client, cde, LC, article…)" style="width:240px;">' +
       '<span style="flex:1"></span>' +
       '<button data-r="btnmotifs" class="mjd-btn" title="Modifier la liste des motifs de décalage">Motifs…</button>' +
+      (NOTE_ACTIVE ? '<button data-r="btnparticipants" class="mjd-btn" title="Personnes que l\'outil peut proposer de prévenir dans la discussion « ' + esc(TITRE_DISCUSSION) + ' »">Participants…</button>' : '') +
       '<button data-r="actualiser" class="mjd-btn">Actualiser</button>' +
       '<span data-r="fermer" title="Fermer" style="cursor:pointer;font-weight:bold;font-size:20px;color:#888;padding:0 6px;">✕</span>' +
       '<div data-r="compteurs" style="flex-basis:100%;font-weight:bold;"></div>' +
@@ -964,6 +1322,24 @@
       '</div>' +
       '<div data-r="motifs_msg" style="color:#B71C1C;margin-top:4px;"></div>';
     boite.appendChild(editeurMotifs);
+    // Éditeur des personnes à prévenir (ouvert par le bouton « Participants… »).
+    var editeurPart = style(document.createElement('div'), 'display:none;padding:8px 14px;background:#E8F5E9;border-bottom:1px solid #A5D6A7;font-size:12px;');
+    editeurPart.innerHTML =
+      '<div style="font-weight:bold;margin-bottom:4px;">Personnes que l\'outil peut proposer de prévenir</div>' +
+      '<div class="mjd-barre" style="align-items:flex-start;">' +
+        '<div data-r="part_liste" style="min-width:240px;"></div>' +
+        '<div style="display:flex;flex-direction:column;gap:6px;">' +
+          '<button class="mjd-princ" data-pp="enregistrer">Enregistrer</button>' +
+          '<button class="mjd-btn" data-pp="annuler">Annuler</button>' +
+        '</div>' +
+        '<div class="mjd-gris" style="max-width:420px;font-size:12px;">Les personnes cochées ici apparaissent dans l\'aperçu (« Prévenir aussi »), ' +
+          'décochées par défaut : vous choisissez à chaque validation.<br>' +
+          'Personne prévenue = ajoutée comme participant de la discussion « ' + esc(TITRE_DISCUSSION) + ' » : notifiée, peut répondre, ' +
+          'et sera notifiée des messages suivants de cette commande.<br>' +
+          'Liste enregistrée dans ce navigateur (chaque poste a la sienne).</div>' +
+      '</div>' +
+      '<div data-r="part_msg" style="color:#B71C1C;margin-top:4px;"></div>';
+    boite.appendChild(editeurPart);
     // Aide (visible tant qu'aucune ligne n'est sélectionnée) : rend les actions groupées repérables.
     var aideSel = style(document.createElement('div'), 'display:none;padding:5px 14px;background:#F5F9FF;color:#5C6B7A;border-bottom:1px solid #E3F2FD;font-size:12px;');
     aideSel.textContent = 'Modifier plusieurs lignes d\'un coup : cochez-les (colonne de gauche ; Maj+clic coche toute une plage, ' +
@@ -1049,6 +1425,40 @@
       motifsActifs = listeMotifs(liste);
       r.gMotif.innerHTML = optionsMotif(r.gMotif.value);
       if (etat.mode === 'saisie' && etat.donnees) { rendre(); }
+    });
+
+    // Éditeur des personnes à prévenir : liste des salariés internes lue dans Foxyz (GET).
+    var partListe = q('part_liste'), partMsg = q('part_msg');
+    if (q('btnparticipants')) {
+      q('btnparticipants').onclick = async function () {
+        if (editeurPart.style.display !== 'none') { editeurPart.style.display = 'none'; return; }
+        partMsg.textContent = '';
+        partListe.textContent = 'Lecture de la liste des salariés…';
+        editeurPart.style.display = '';
+        var internes;
+        try {
+          internes = parserIntervenants(lireDoc(await lireGET('/Listes/liste_intervenant.php?id_objet=affectation_0')));
+        } catch (e) { partListe.textContent = ''; partMsg.textContent = 'Liste des salariés illisible : ' + e.message; return; }
+        var moi = propre((document.querySelector('#id_employe_detail') || {}).value || '');
+        var ids = participantsProposes.map(idEmploye);
+        partListe.innerHTML = internes.filter(function (p) { return p.nom !== moi; }).map(function (p) {
+          return '<label style="display:block;padding:2px 0;"><input type="checkbox" data-part="' + esc(p.valeur) + '"' +
+            (ids.indexOf(p.id) >= 0 ? ' checked' : '') + '> ' + esc(p.nom) + '</label>';
+        }).join('') || '<span class="mjd-gris">Aucun autre salarié interne.</span>';
+      };
+    }
+    editeurPart.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-pp]');
+      if (!b) { return; }
+      if (b.getAttribute('data-pp') === 'annuler') { editeurPart.style.display = 'none'; return; }
+      var liste = nettoyerParticipants([].map.call(partListe.querySelectorAll('input[data-part]:checked'), function (c) { return c.getAttribute('data-part'); }));
+      participantsProposes = liste;
+      if (!enregistrerParticipantsProposes(liste)) {
+        partMsg.textContent = 'Enregistrement impossible dans ce navigateur (stockage bloqué) : la liste ne vaut que jusqu\'à la fermeture de l\'onglet.';
+      } else {
+        editeurPart.style.display = 'none';
+      }
+      if (etat.mode === 'apercu') { rendrePied(); }
     });
 
     // Barre d'actions groupées.
@@ -1149,6 +1559,13 @@
     });
     pied.addEventListener('input', function (ev) {
       if (ev.target.getAttribute('data-r') === 'confnb') { majBoutonConfirmer(); }
+      if (ev.target.getAttribute('data-r') === 'noter' && etat.lot) { etat.lot.noter = ev.target.checked; rendrePied(); }
+      if (ev.target.hasAttribute('data-invite') && etat.lot) {
+        var v = ev.target.getAttribute('data-invite');
+        etat.lot.invites = etat.lot.invites.filter(function (x) { return x !== v; });
+        if (ev.target.checked) { etat.lot.invites.push(v); }
+        rendrePied();
+      }
     });
 
     r.horizon.value = etat.horizon;
@@ -1464,6 +1881,24 @@
     });
     h += '</tbody></table>';
     if (etat.mode === 'apercu') {
+      // Note dans Foxyz : case cochée par défaut (TEMP en v1.2+), simple mention sinon.
+      h += '<div style="margin-top:8px;font-size:12px;">' + (NOTE_ACTIVE
+        ? '<label><input type="checkbox" data-r="noter"' + (lot.noter ? ' checked' : '') + '> <b>Noter dans Foxyz</b> : un message par commande dans sa discussion « ' + esc(TITRE_DISCUSSION) + ' » (créée si besoin, visible dans la revue d\'exigence ; motif, ancien → nouveau délai)</label>'
+        : '<span class="mjd-gris">Note dans Foxyz : ' + (SIMULATION ? 'inactive en simulation' : 'en test sur TEMP, pas encore active sur ' + ENV) + '.</span>') + '</div>';
+      // v1.3 : personnes à prévenir (décochées par défaut) et effet sur la clôture.
+      if (NOTE_ACTIVE && lot.noter) {
+        h += '<div style="margin:4px 0 0 22px;font-size:12px;">' +
+          (participantsProposes.length
+            ? 'Prévenir aussi : ' + participantsProposes.map(function (v) {
+                return '<label style="margin-right:12px;"><input type="checkbox" data-invite="' + esc(v) + '"' + (lot.invites.indexOf(v) >= 0 ? ' checked' : '') + '> ' + esc(nomParticipant(v)) + '</label>';
+              }).join('') + '<br>'
+            : '') +
+          '<span class="mjd-gris">' + (lot.invites.length
+            ? 'Personne(s) cochée(s) ajoutée(s) comme participant(s) : notifiée(s), peuvent répondre ; discussion laissée ouverte.'
+            : 'Vous seul : la discussion est clôturée après le message (visible dans la revue d\'exigence avec tout son historique, hors liste « En cours »). ' +
+              'Une discussion qui a déjà d\'autres participants reste ouverte.') +
+          (participantsProposes.length ? '' : ' Pour pouvoir prévenir quelqu\'un : bouton « Participants… ».') + '</span></div>';
+      }
       h += '<div class="mjd-barre" style="margin-top:8px;">' +
         (ENV === 'PROD' ? '<label style="color:#B71C1C;font-weight:bold;">Tapez ' + mods.length + ' pour confirmer : <input type="number" data-r="confnb" style="width:70px !important;"></label>' : '') +
         '<button class="mjd-princ" data-p="confirmer"' + (ENV === 'PROD' ? ' disabled' : '') + '>' + (SIMULATION ? 'Confirmer (simulation)' : 'Confirmer l\'écriture') + '</button>' +
@@ -1472,6 +1907,13 @@
     } else if (etat.mode === 'rapport') {
       var cdes = [];
       mods.forEach(function (m) { if (cdes.indexOf(m.ligne.commande) === -1) { cdes.push(m.ligne.commande); } });
+      if (lot.notes && lot.notes.length) {
+        var nbOk = lot.notes.filter(function (n) { return n.statut === 'OK'; }).length;
+        h += '<div style="margin-top:8px;font-size:12px;"><b>Notes dans Foxyz : ' + nbOk + '/' + lot.notes.length + ' commande(s)</b><br>' +
+          lot.notes.map(function (n) {
+            return (n.statut === 'OK' ? '✅ ' : '❌ ') + lienCde({ commande: n.commande }) + ' : ' + esc(n.detail);
+          }).join('<br>') + '</div>';
+      }
       h += '<div class="mjd-barre" style="margin-top:8px;">' +
         '<button class="mjd-princ" data-p="csv">Télécharger le journal CSV</button>' +
         '<button class="mjd-btn" data-p="fin">Retour au récap</button>' +
@@ -1507,7 +1949,7 @@
     } else if (action === 'valider') {
       var lm = listeModifications(etat.donnees.lignes, etat.saisies, etat.motifs, aujourdhuiMinuit());
       if (!lm.modifications.length || lm.erreurs.length) { return; }
-      etat.lot = { modifications: lm.modifications, statuts: [], resultats: null, horodatage: null };
+      etat.lot = { modifications: lm.modifications, statuts: [], resultats: null, horodatage: null, noter: true, invites: [], notes: [] };
       changerMode('apercu');
     } else if (action === 'retour') {
       etat.lot = null;
@@ -1587,6 +2029,22 @@
       var k = positions.indexOf(i);
       return k >= 0 ? ecrits[k] : { mod: m, statut: 'IGNOREE', detail: ignorances[i] };
     });
+
+    // 4. Note dans Foxyz : un message par commande, pour les lignes écrites et relues OK.
+    //    Un échec de note ne change pas le statut des délais (déjà écrits et relus).
+    lot.notes = [];
+    if (NOTE_ACTIVE && lot.noter) {
+      var groupes = regrouperParCommande(lot.resultats);
+      for (var g = 0; g < groupes.length; g++) {
+        lot.phase = 'Note dans Foxyz : commande ' + groupes[g].commande + ' (' + (g + 1) + '/' + groupes.length + ')…';
+        maj();
+        var note;
+        try { note = await noterCommande(groupes[g], lot.invites); } catch (e) { note = { statut: 'ECHEC', detail: e.message }; }
+        note.commande = groupes[g].commande;
+        lot.notes.push(note);
+        groupes[g].resultats.forEach(function (r) { r.note = note.statut === 'OK' ? 'OK' : 'ECHEC : ' + note.detail; });
+      }
+    }
     if (!refs) { return; }
     changerMode('rapport');
   }
@@ -1637,6 +2095,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'maj_delais', label: 'MAJ délais commandes', icone: 'DL', categorie: 'saisie', onOpen: ouvrirPanneau });
     traiterHash();
-    console.log('[Foxyz-delais] pret v1.1 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
+    console.log('[Foxyz-delais] pret v1.3 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
   });
 })();
