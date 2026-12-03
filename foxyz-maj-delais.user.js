@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Foxyz — MAJ délais commandes
 // @namespace    mecanickel
-// @version      0.2.1
+// @version      0.3
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
-// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. v0.2.x : écriture SIMULÉE (rien n'est écrit dans Foxyz).
+// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. v0.3 : écriture réelle sur TEMP uniquement, PROD en simulation.
 // @author       Bastien BARBIER
 // @match        https://mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
 // @match        https://temp-mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
@@ -14,27 +14,43 @@
 
 /*
  * ============================================================================
- *  v0.2.x = AUCUNE ÉCRITURE DANS FOXYZ.
- *  L'écriture des délais est SIMULÉE : la fonction ecrireSimule() ne fait
- *  aucune requête, elle renvoie « OK » après une courte pause.
- *  Le script ne fait que deux GET (fonction lireGET, seule fonction réseau) :
+ *  v0.3 = ÉCRITURE RÉELLE SUR TEMP UNIQUEMENT. PROD RESTE EN SIMULATION
+ *  (ECRITURE_PROD_AUTORISEE = false) tant que Bastien n'a pas validé PROD.
+ *
+ *  Lectures (fonction lireGET) :
  *    - ../Formulaires/masse_revue_exigence.php
  *        revue des exigences « en masse » native de Foxyz : toutes les lignes
  *        de commande « en cours » (livrées et annulées exclues par Foxyz),
- *        avec leur délai négocié ;
+ *        avec leur délai négocié ; relue aussi juste avant d'écrire
+ *        (concurrence) et juste après (vérification) ;
  *    - ../Tableaux/_tableau_general.php?id_tableau_foxyz=9 (non filtré)
  *        tableau Commande : commande -> commercial (+ détail si colonnes présentes).
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
- *  Aucun POST, aucun formulaire modifié, aucun bouton d'action cliqué,
- *  aucun filtre / tri / vue de tableau enregistré.
+ *
+ *  Écriture (fonction ecrireDelai, SEULE fonction qui envoie un POST) :
+ *    POST ../Lien_bdd/modifier_ligne_commande.php?id_ligne=<LC>
+ *         date_saisi_info=<AAAA-M-J H:M:S>&delai_<LC>=<AAAA-MM-JJ>
+ *    = le bouton natif « Enregistrer » d'une ligne de la revue de masse.
+ *    Ne valide pas la revue, n'imprime pas d'ARC, n'envoie pas de mail.
+ *    Une ligne à la fois ; arrêt après 3 échecs consécutifs ; Foxyz répond
+ *    « success » même quand il n'écrit rien, d'où la relecture obligatoire.
+ *  Jamais : enregistrer_revue_contrat, bouton .bouton_enregistrer, Imprimer /
+ *  Envoyer, filtre / tri / vue de tableau, écriture en parallèle.
  *  Le journal CSV est fabriqué dans le navigateur et téléchargé sur clic.
- *  L'écriture réelle arrivera en v0.3 (cf. CAHIER_DES_CHARGES.md).
  *
  *  Documentation : dossier « Outil MAJ délais commandes Foxyz » (CLAUDE.md,
  *  RAPPORT_PHASE1.md, CAHIER_DES_CHARGES.md). Tests : tests/logique.test.js.
  * ============================================================================
  *
  *  CHANGELOG
+ *  0.3 - 2026-12-03 - Écriture réelle, TEMP uniquement (PROD reste simulé) :
+ *        - ecrireDelai() : POST natif modifier_ligne_commande.php, seul POST du script ;
+ *        - contrôle de concurrence avant écriture : ligne plus en cours ou délai
+ *          modifié par quelqu'un d'autre depuis le chargement => IGNORÉE ;
+ *        - relecture après écriture : délai relu différent => ÉCHEC « non enregistrée » ;
+ *        - rapport (modifiées / échec / ignorées / non traitées), journal CSV,
+ *          récap rechargé en revenant ;
+ *        - pannes de test TEMP (window.__mjd_test.panne) pour les tests 5 et 6.
  *  0.2.1 - 2026-12-03 - Sélection plus rapide (toujours SIMULÉE) :
  *        - Maj+clic sur une case : coche (ou décoche) toute la plage depuis la
  *          case cliquée juste avant, dans l'ordre affiché ;
@@ -447,7 +463,7 @@
 
   /**
    * Exécute les modifications une par une (jamais en parallèle).
-   * ecrire(mod) -> Promise<{ ok: bool, detail: string }> (simulée en v0.2, réelle en v0.3).
+   * ecrire(mod) -> Promise<{ ok: bool, detail: string }> (simulée sur PROD, réelle sur TEMP).
    * onStatut(index, statut, detail) est appelé à chaque changement (EN COURS, OK, ECHEC, NON TRAITEE).
    * Après ECHECS_MAX échecs consécutifs, les lignes restantes sont « NON TRAITEE ».
    * Renvoie [{ mod, statut, detail }].
@@ -475,6 +491,71 @@
       notifier(i, res[i].statut, res[i].detail);
     }
     return res;
+  }
+
+  // ---------------------------------------------------------------- écriture : préparation et contrôles
+
+  /**
+   * Horodatage au format natif Foxyz (fonction date_saisi_info() de la page) :
+   * « AAAA-M-J H:M:S », sans zéro devant.
+   */
+  function dateSaisiInfo(d) {
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate() + ' ' +
+      d.getHours() + ':' + d.getMinutes() + ':' + d.getSeconds();
+  }
+
+  /**
+   * Corps de la requête native modifier_ligne_commande.php (même champs que le
+   * bouton « Enregistrer » d'une ligne de la revue de masse) :
+   * date_saisi_info=<AAAA-M-J H:M:S>&delai_<LC>=<AAAA-MM-JJ>.
+   */
+  function corpsEcriture(lc, date, maintenant) {
+    if (!/^\d+$/.test(String(lc))) { throw new Error('numéro de ligne invalide : ' + lc); }
+    return 'date_saisi_info=' + encodeURIComponent(dateSaisiInfo(maintenant)) +
+      '&delai_' + lc + '=' + encodeURIComponent(isoDate(date));
+  }
+
+  /** Deux délais identiques (au jour près ; deux délais vides sont identiques). */
+  function memeJour(a, b) {
+    if (!a || !b) { return !a && !b; }
+    return cleJour(a) === cleJour(b);
+  }
+
+  /**
+   * Contrôle de concurrence, juste avant d'écrire, sur une relecture fraîche de la
+   * revue de masse. Renvoie, pour chaque modification (même ordre) :
+   * null si on peut écrire, sinon le motif d'ignorance.
+   */
+  function controlerConcurrence(mods, revueFraiche) {
+    var parLC = {};
+    revueFraiche.forEach(function (r) { parLC[r.lc] = r; });
+    return mods.map(function (m) {
+      var r = parLC[m.ligne.lc];
+      if (!r) { return 'n\'est plus en cours (livrée ou annulée entre-temps)'; }
+      if (!memeJour(r.negociee, m.ancien)) {
+        return 'modifié par quelqu\'un d\'autre (actuel : ' + (r.negociee ? formatDate(r.negociee) : 'vide') + ')';
+      }
+      return null;
+    });
+  }
+
+  /**
+   * Relecture après écriture (le serveur répond « success » même s'il n'a rien écrit).
+   * Chaque résultat OK est confronté à la revue fraîche : délai relu = nouveau délai,
+   * sinon le statut passe en ECHEC. Renvoie un nouveau tableau de résultats.
+   */
+  function verifierRelecture(resultats, revueFraiche) {
+    var parLC = {};
+    revueFraiche.forEach(function (r) { parLC[r.lc] = r; });
+    return resultats.map(function (res) {
+      if (res.statut !== 'OK') { return res; }
+      var r = parLC[res.mod.ligne.lc];
+      if (!r) { return { mod: res.mod, statut: 'ECHEC', detail: 'ligne absente de la revue à la relecture : vérifier à la main' }; }
+      if (!memeJour(r.negociee, res.mod.nouveau)) {
+        return { mod: res.mod, statut: 'ECHEC', detail: 'non enregistrée (relue : ' + (r.negociee ? formatDate(r.negociee) : 'vide') + ')' };
+      }
+      return { mod: res.mod, statut: 'OK', detail: 'relu : ' + formatDate(r.negociee) };
+    });
   }
 
   /** Comptes par statut : { OK, ECHEC, IGNOREE, 'NON TRAITEE' }. */
@@ -569,7 +650,7 @@
     return location.origin + location.pathname.replace(/\/Interfaces\/.*$/, '');
   }
 
-  /** Seule fonction réseau de la v0.2 : un GET, rien d'autre. */
+  /** Lecture : un GET, rien d'autre. */
   function lireGET(chemin) {
     return fetch(base() + chemin, { method: 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
       .then(function (r) {
@@ -603,16 +684,64 @@
   }
 
   // =========================================================================
-  //  ÉCRITURE — SIMULÉE EN v0.2 (aucune requête)
+  //  ÉCRITURE — RÉELLE SUR TEMP UNIQUEMENT EN v0.3
   // =========================================================================
 
-  var SIMULATION = true;
+  // v0.3 : écriture réelle seulement sur TEMP. Sur PROD l'outil reste en
+  // SIMULATION tant que Bastien n'a pas validé le passage en PROD (v1.0-PROD).
+  var ECRITURE_PROD_AUTORISEE = false;
+  var SIMULATION = environnement(location.hostname) === 'PROD' && !ECRITURE_PROD_AUTORISEE;
 
   /** Écriture simulée : aucune requête, « OK » après une courte pause. */
   function ecrireSimule() {
     return new Promise(function (resolve) {
       setTimeout(function () { resolve({ ok: true, detail: 'simulation : rien écrit dans Foxyz' }); }, 120);
     });
+  }
+
+  var URL_ECRITURE = '/Lien_bdd/modifier_ligne_commande.php';
+
+  /**
+   * SEULE fonction du script qui envoie un POST : le même que le bouton natif
+   * « Enregistrer » d'une ligne de la revue des exigences en masse.
+   * Ne touche qu'au délai négocié de la ligne ; ne valide pas la revue,
+   * n'imprime rien, n'envoie aucun mail (effets mesurés sur TEMP, cf. CDC §5).
+   * Refuse d'écrire si l'outil est en simulation (PROD verrouillé).
+   */
+  function ecrireDelai(lc, date) {
+    if (SIMULATION) { return Promise.reject(new Error('écriture bloquée : outil en simulation sur ' + environnement(location.hostname))); }
+    var corps = corpsEcriture(lc, date, new Date());
+    var url = base() + URL_ECRITURE + '?id_ligne=' + encodeURIComponent(lc);
+    if (url.indexOf(base() + '/Lien_bdd/modifier_ligne_commande.php?id_ligne=') !== 0) {
+      return Promise.reject(new Error('URL d\'écriture refusée'));
+    }
+    return fetch(url, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+      body: corps
+    }).then(function (r) {
+      if (!r.ok) { throw new Error('Foxyz a répondu ' + r.status); }
+      return r.text();
+    }).then(function (txt) {
+      var t = propre(txt);
+      if (t === 'success') { return { ok: true, detail: 'réponse success' }; }
+      return { ok: false, detail: 'réponse inattendue : ' + (t.slice(0, 80) || '(vide)') };
+    });
+  }
+
+  // Pannes volontaires pour les tests TEMP 5 et 6 du cahier des charges
+  // (window.__mjd_test.panne = 'mauvais_lc' ou 'echec'). N'existe que sur TEMP.
+  var TEST = { panne: null };
+  if (environnement(location.hostname) === 'TEMP') { window.__mjd_test = TEST; }
+
+  /** Écriture d'une modification du lot (réelle, ou simulée sur PROD). */
+  function ecrireModification(mod) {
+    if (SIMULATION) { return ecrireSimule(); }
+    if (TEST.panne === 'echec') { return Promise.resolve({ ok: false, detail: 'panne de test (aucune requête envoyée)' }); }
+    // Panne « mauvais LC » : écrit sur une ligne inexistante ; Foxyz répond quand même
+    // « success », c'est la relecture qui doit détecter l'échec.
+    var lc = TEST.panne === 'mauvais_lc' ? '9' + mod.ligne.lc + '99' : mod.ligne.lc;
+    return ecrireDelai(lc, mod.nouveau);
   }
 
   // =========================================================================
@@ -723,7 +852,7 @@
     entete.innerHTML =
       '<b style="color:' + COULEUR + ';font-size:16px;">MAJ délais commandes</b>' +
       '<span data-r="env" title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
-      (SIMULATION ? '<span title="v0.2.1 : aucune écriture dans Foxyz" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.2.1 — SIMULATION</span>' : '') +
+      (SIMULATION ? '<span title="v0.3 : écriture bloquée sur PROD" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.3 — SIMULATION (PROD verrouillé)</span>' : '<span title="v0.3 : écriture réelle sur TEMP" style="background:#2E7D32;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.3 — ÉCRITURE RÉELLE</span>') +
       '<label>Commercial <select data-r="commercial"></select></label>' +
       '<label>Horizon <select data-r="horizon">' +
         '<option value="fin_mois">Fin du mois</option>' +
@@ -1186,7 +1315,7 @@
         '<span style="color:' + (ENV === 'PROD' ? '#B71C1C' : '#2E7D32') + ';">' + ENV + '</span>' +
         (SIMULATION ? ' <span style="background:#455A64;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;">SIMULATION : rien ne sera écrit dans Foxyz</span>' : '') + '</div>';
     } else if (etat.mode === 'execution') {
-      h += '<div style="font-weight:bold;font-size:14px;margin-bottom:6px;">Écriture en cours… ne fermez pas cet onglet.</div>';
+      h += '<div style="font-weight:bold;font-size:14px;margin-bottom:6px;">' + esc(lot.phase || 'Écriture en cours… ne fermez pas cet onglet.') + '</div>';
     } else {
       var c = compterStatuts(lot.resultats);
       h += '<div style="font-weight:bold;font-size:14px;margin-bottom:6px;">Terminé' + (SIMULATION ? ' (SIMULATION : données Foxyz inchangées)' : '') + ' — ' +
@@ -1205,7 +1334,7 @@
         '<td>' + (m.ancien ? formatDate(m.ancien) : '<i>vide</i>') + '</td><td>→</td>' +
         '<td><b>' + formatDate(m.nouveau) + '</b>' + (m.avertissement ? ' <span style="color:#E65100;">⚠ ' + esc(m.avertissement) + '</span>' : '') + '</td>' +
         '<td>' + esc(m.motif) + '</td>' +
-        '<td>' + icone + ' ' + esc(statut === 'OK' && SIMULATION ? 'OK (simulé)' : statut) + (detail && statut !== 'OK' ? ' <span class="mjd-gris">' + esc(detail) + '</span>' : '') + '</td></tr>';
+        '<td>' + icone + ' ' + esc(statut === 'OK' && SIMULATION ? 'OK (simulé)' : statut) + (detail && (statut !== 'OK' || !SIMULATION) ? ' <span class="mjd-gris">' + esc(detail) + '</span>' : '') + '</td></tr>';
     });
     h += '</tbody></table>';
     if (etat.mode === 'apercu') {
@@ -1273,13 +1402,64 @@
     }
   }
 
+  /** Relit la revue de masse (GET) : base du contrôle de concurrence et de la relecture. */
+  async function relireRevue() {
+    return parserRevueMasse(lireDoc(await lireGET(URL_REVUE)));
+  }
+
+  /**
+   * Validation confirmée :
+   *   1. contrôle de concurrence (relecture de la revue) : lignes plus en cours ou
+   *      modifiées par quelqu'un d'autre => IGNOREE ;
+   *   2. écriture ligne par ligne (arrêt après 3 échecs consécutifs) ;
+   *   3. relecture : chaque ligne « success » doit relire le nouveau délai.
+   */
   async function executer() {
-    var lot = etat.lot;
+    var lot = etat.lot, mods = lot.modifications;
     lot.horodatage = new Date();
+    lot.phase = 'Contrôle : relecture de Foxyz avant écriture…';
     changerMode('execution');
-    lot.resultats = await executerLot(lot.modifications, ecrireSimule, function (i, statut, detail) {
-      lot.statuts[i] = { statut: statut, detail: detail };
-      if (refs) { rendrePied(); }
+    function maj() { if (refs) { rendrePied(); } }
+
+    // 1. Concurrence
+    var ignorances;
+    try {
+      ignorances = controlerConcurrence(mods, await relireRevue());
+    } catch (e) {
+      lot.resultats = mods.map(function (m) { return { mod: m, statut: 'NON TRAITEE', detail: 'relecture avant écriture impossible : ' + e.message }; });
+      if (refs) { changerMode('rapport'); }
+      return;
+    }
+    var aEcrire = [], positions = [];
+    mods.forEach(function (m, i) {
+      if (ignorances[i]) { lot.statuts[i] = { statut: 'IGNOREE', detail: ignorances[i] }; } else { aEcrire.push(m); positions.push(i); }
+    });
+
+    // 2. Écriture
+    lot.phase = SIMULATION ? 'Écriture simulée…' : 'Écriture en cours… ne fermez pas cet onglet.';
+    maj();
+    var ecrits = await executerLot(aEcrire, ecrireModification, function (k, statut, detail) {
+      lot.statuts[positions[k]] = { statut: statut, detail: detail };
+      maj();
+    });
+
+    // 3. Relecture (inutile en simulation : rien n'a été écrit)
+    if (!SIMULATION && ecrits.some(function (r) { return r.statut === 'OK'; })) {
+      lot.phase = 'Relecture de Foxyz après écriture…';
+      maj();
+      try {
+        ecrits = verifierRelecture(ecrits, await relireRevue());
+      } catch (e) {
+        ecrits = ecrits.map(function (r) {
+          return r.statut === 'OK' ? { mod: r.mod, statut: 'ECHEC', detail: 'réponse success mais relecture impossible (' + e.message + ') : vérifier à la main' } : r;
+        });
+      }
+    }
+
+    // Résultats dans l'ordre de l'aperçu.
+    lot.resultats = mods.map(function (m, i) {
+      var k = positions.indexOf(i);
+      return k >= 0 ? ecrits[k] : { mod: m, statut: 'IGNOREE', detail: ignorances[i] };
     });
     if (!refs) { return; }
     changerMode('rapport');
@@ -1331,6 +1511,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'maj_delais', label: 'MAJ délais commandes', icone: 'DL', categorie: 'saisie', onOpen: ouvrirPanneau });
     traiterHash();
-    console.log('[Foxyz-delais] pret v0.2.1 (' + ENV + ', ecriture SIMULEE)');
+    console.log('[Foxyz-delais] pret v0.3 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
   });
 })();
