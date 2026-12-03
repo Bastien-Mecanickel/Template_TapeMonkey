@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Foxyz — MAJ délais commandes
 // @namespace    mecanickel
-// @version      0.3
+// @version      1.0
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
-// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. v0.3 : écriture réelle sur TEMP uniquement, PROD en simulation.
+// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. Écriture réelle du délai négocié (TEMP et PROD), avec contrôle de concurrence et relecture.
 // @author       Bastien BARBIER
 // @match        https://mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
 // @match        https://temp-mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
@@ -14,8 +14,9 @@
 
 /*
  * ============================================================================
- *  v0.3 = ÉCRITURE RÉELLE SUR TEMP UNIQUEMENT. PROD RESTE EN SIMULATION
- *  (ECRITURE_PROD_AUTORISEE = false) tant que Bastien n'a pas validé PROD.
+ *  v1.0 = ÉCRITURE RÉELLE SUR TEMP ET PROD (passage PROD validé par Bastien
+ *  le 03/12/2026). En PROD, confirmation en tapant le nombre de lignes.
+ *  Pour revenir en simulation sur PROD : ECRITURE_PROD_AUTORISEE = false.
  *
  *  Lectures (fonction lireGET) :
  *    - ../Formulaires/masse_revue_exigence.php
@@ -43,6 +44,11 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.0 - 2026-12-03 - Passage PROD validé par Bastien (tests TEMP verts, cf.
+ *        tests/TESTS_TEMP_v0.3.md) : ECRITURE_PROD_AUTORISEE = true. Aucun
+ *        autre changement de comportement ; en PROD l'écriture reste confirmée
+ *        en tapant le nombre de lignes. Premier usage PROD : une seule ligne,
+ *        relue à la main dans la revue d'exigence.
  *  0.3 - 2026-12-03 - Écriture réelle, TEMP uniquement (PROD reste simulé) :
  *        - ecrireDelai() : POST natif modifier_ligne_commande.php, seul POST du script ;
  *        - contrôle de concurrence avant écriture : ligne plus en cours ou délai
@@ -684,12 +690,12 @@
   }
 
   // =========================================================================
-  //  ÉCRITURE — RÉELLE SUR TEMP UNIQUEMENT EN v0.3
+  //  ÉCRITURE — RÉELLE SUR TEMP ET PROD (v1.0)
   // =========================================================================
 
-  // v0.3 : écriture réelle seulement sur TEMP. Sur PROD l'outil reste en
-  // SIMULATION tant que Bastien n'a pas validé le passage en PROD (v1.0-PROD).
-  var ECRITURE_PROD_AUTORISEE = false;
+  // Passage PROD validé par Bastien le 03/12/2026 (v1.0). Mettre false pour
+  // repasser PROD en SIMULATION (aucune écriture, TEMP reste en écriture réelle).
+  var ECRITURE_PROD_AUTORISEE = true;
   var SIMULATION = environnement(location.hostname) === 'PROD' && !ECRITURE_PROD_AUTORISEE;
 
   /** Écriture simulée : aucune requête, « OK » après une courte pause. */
@@ -852,7 +858,7 @@
     entete.innerHTML =
       '<b style="color:' + COULEUR + ';font-size:16px;">MAJ délais commandes</b>' +
       '<span data-r="env" title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
-      (SIMULATION ? '<span title="v0.3 : écriture bloquée sur PROD" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.3 — SIMULATION (PROD verrouillé)</span>' : '<span title="v0.3 : écriture réelle sur TEMP" style="background:#2E7D32;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.3 — ÉCRITURE RÉELLE</span>') +
+      (SIMULATION ? '<span title="Écriture bloquée sur PROD (ECRITURE_PROD_AUTORISEE = false)" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.0 — SIMULATION (PROD verrouillé)</span>' : '<span title="Les délais validés sont réellement écrits dans Foxyz ' + ENV + '" style="background:' + couleurEnv + ';color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v1.0 — ÉCRITURE RÉELLE</span>') +
       '<label>Commercial <select data-r="commercial"></select></label>' +
       '<label>Horizon <select data-r="horizon">' +
         '<option value="fin_mois">Fin du mois</option>' +
@@ -1511,6 +1517,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'maj_delais', label: 'MAJ délais commandes', icone: 'DL', categorie: 'saisie', onOpen: ouvrirPanneau });
     traiterHash();
-    console.log('[Foxyz-delais] pret v0.3 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
+    console.log('[Foxyz-delais] pret v1.0 (' + ENV + ', ' + (SIMULATION ? 'ecriture SIMULEE' : 'ECRITURE REELLE') + ')');
   });
 })();
