@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Foxyz — MAJ délais commandes
 // @namespace    mecanickel
-// @version      0.1
+// @version      0.2
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
-// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable. v0.1 : LECTURE SEULE.
+// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. v0.2 : écriture SIMULÉE (rien n'est écrit dans Foxyz).
 // @author       Bastien BARBIER
 // @match        https://mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
 // @match        https://temp-mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
@@ -14,8 +14,10 @@
 
 /*
  * ============================================================================
- *  v0.1 = LECTURE SEULE — ce script n'écrit RIEN dans Foxyz.
- *  Uniquement deux GET (fonction lireGET, seule fonction réseau du script) :
+ *  v0.2 = AUCUNE ÉCRITURE DANS FOXYZ.
+ *  L'écriture des délais est SIMULÉE : la fonction ecrireSimule() ne fait
+ *  aucune requête, elle renvoie « OK » après une courte pause.
+ *  Le script ne fait que deux GET (fonction lireGET, seule fonction réseau) :
  *    - ../Formulaires/masse_revue_exigence.php
  *        revue des exigences « en masse » native de Foxyz : toutes les lignes
  *        de commande « en cours » (livrées et annulées exclues par Foxyz),
@@ -25,13 +27,28 @@
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
  *  Aucun POST, aucun formulaire modifié, aucun bouton d'action cliqué,
  *  aucun filtre / tri / vue de tableau enregistré.
- *  L'écriture des délais arrivera en v0.3 (cf. CAHIER_DES_CHARGES.md).
+ *  Le journal CSV est fabriqué dans le navigateur et téléchargé sur clic.
+ *  L'écriture réelle arrivera en v0.3 (cf. CAHIER_DES_CHARGES.md).
  *
  *  Documentation : dossier « Outil MAJ délais commandes Foxyz » (CLAUDE.md,
  *  RAPPORT_PHASE1.md, CAHIER_DES_CHARGES.md). Tests : tests/logique.test.js.
  * ============================================================================
  *
  *  CHANGELOG
+ *  0.2 - 2026-12-03 - Saisie et validation, écriture SIMULÉE :
+ *        - colonne « Nouveau délai » (champ date) et colonne « Motif » (liste
+ *          courte + « Autre… » en texte libre), ligne modifiée surlignée ;
+ *        - cases de sélection + barre d'actions groupées : fixer au [date],
+ *          décaler de N jours ouvrés (lun-ven hors fériés FR), motif, effacer ;
+ *        - contrôles : date invalide ou hors 2020-2035 refusée, date passée
+ *          signalée en orange ;
+ *        - les saisies sont gardées quand on change de filtre (compteur
+ *          « dont N hors filtre ») ;
+ *        - aperçu inline (cde, LC, article, ancien -> nouveau, motif), en PROD
+ *          confirmation en tapant le nombre de lignes ;
+ *        - exécution ligne par ligne avec statut, arrêt après 3 échecs de suite
+ *          (moteur prêt pour la v0.3, branché ici sur une écriture simulée) ;
+ *        - rapport final + journal CSV (UTF-8 avec BOM, séparateur « ; »).
  *  0.1 - 2026-11-18 - Première version, lecture seule : panneau du Hub, récap des
  *        lignes en cours (revue de masse + T9), filtre commercial (liste issue des
  *        données, utilisateur connecté présélectionné), horizon (fin du mois, fin du
@@ -60,6 +77,13 @@
   };
 
   var SANS_COMMERCIAL = 'Commercial inconnu';
+
+  /** Motifs proposés (le dernier, « Autre… », ouvre un champ texte libre). */
+  var MOTIFS = ['Retard fournisseur', 'Charge atelier', 'Demande client', 'Attente info client', 'Autre…'];
+  var MOTIF_AUTRE = 'Autre…';
+
+  /** Arrêt de l'écriture après ce nombre d'échecs consécutifs (erreur systémique). */
+  var ECHECS_MAX = 3;
 
   /** Espaces multiples / insécables -> un espace, bords retirés. */
   function propre(s) {
@@ -99,6 +123,46 @@
     if (!d) { return ''; }
     return d.getFullYear() + '-' + deuxChiffres(d.getMonth() + 1) + '-' + deuxChiffres(d.getDate());
   }
+
+  // ---------------------------------------------------------------- jours ouvrés
+
+  /** Dimanche de Pâques (algorithme de Meeus/Jones/Butcher). */
+  function paques(annee) {
+    var a = annee % 19, b = Math.floor(annee / 100), c = annee % 100;
+    var d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+    var g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+    var i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+    var m = Math.floor((a + 11 * h + 22 * l) / 451);
+    var mois = Math.floor((h + l - 7 * m + 114) / 31), jour = ((h + l - 7 * m + 114) % 31) + 1;
+    return new Date(annee, mois - 1, jour);
+  }
+
+  /** Jour férié français (fixes + lundi de Pâques, Ascension, lundi de Pentecôte). */
+  function estFerie(d) {
+    var a = d.getFullYear(), md = (d.getMonth() + 1) * 100 + d.getDate();
+    if ([101, 501, 508, 714, 815, 1101, 1111, 1225].indexOf(md) !== -1) { return true; }
+    var p = paques(a);
+    var mobiles = [1, 39, 50].map(function (n) { return cleJour(new Date(a, p.getMonth(), p.getDate() + n)); });
+    return mobiles.indexOf(cleJour(d)) !== -1;
+  }
+
+  function estOuvre(d) {
+    var j = d.getDay();
+    return j !== 0 && j !== 6 && !estFerie(d);
+  }
+
+  /** Avance (n > 0) ou recule (n < 0) de n jours ouvrés. n = 0 -> même date. */
+  function ajouterJoursOuvres(date, n) {
+    var d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    var sens = n < 0 ? -1 : 1, reste = Math.abs(n);
+    while (reste > 0) {
+      d.setDate(d.getDate() + sens);
+      if (estOuvre(d)) { reste--; }
+    }
+    return d;
+  }
+
+  // ---------------------------------------------------------------- lecture Foxyz
 
   /**
    * Revue des exigences en masse (masse_revue_exigence.php).
@@ -254,6 +318,8 @@
     });
   }
 
+  // ---------------------------------------------------------------- filtres
+
   /**
    * Date de fin d'horizon (incluse) ou null (= sans limite).
    * Codes : fin_mois, fin_mois_suivant, 2sem, 4sem, date (dateLibre), tout.
@@ -279,11 +345,18 @@
     return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   }
 
+  /** Ordre d'affichage : délai négocié croissant (sans délai en tête), puis commande, puis LC. */
+  function comparerLignes(a, b) {
+    var da = a.negociee ? cleJour(a.negociee) : 0, db = b.negociee ? cleJour(b.negociee) : 0;
+    if (da !== db) { return da - db; }
+    if (+a.commande !== +b.commande) { return +a.commande - +b.commande; }
+    return +a.lc - +b.lc;
+  }
+
   /**
    * Filtre et trie les lignes.
    * f = { commercial ('*' = tous), fin (Date|null), retards (bool), recherche, aujourdhui }.
    * Une ligne sans délai négocié est toujours gardée (à traiter en priorité).
-   * Tri : délai négocié croissant (sans délai en tête), puis commande, puis LC.
    */
   function filtrerLignes(lignes, f) {
     var q = sansAccent(propre(f.recherche));
@@ -300,12 +373,7 @@
       }
       return true;
     });
-    res.sort(function (a, b) {
-      var da = a.negociee ? cleJour(a.negociee) : 0, db = b.negociee ? cleJour(b.negociee) : 0;
-      if (da !== db) { return da - db; }
-      if (+a.commande !== +b.commande) { return +a.commande - +b.commande; }
-      return +a.lc - +b.lc;
-    });
+    res.sort(comparerLignes);
     return res;
   }
 
@@ -319,6 +387,133 @@
       return a.localeCompare(b);
     });
   }
+
+  // ---------------------------------------------------------------- saisies
+
+  /**
+   * Contrôle d'une date saisie ("aaaa-mm-jj", format des champs date).
+   * Renvoie { date, erreur, avertissement } :
+   *   - vide -> { date: null } (pas de saisie) ;
+   *   - mal formée, inexistante (31/02) ou année hors 2020-2035 -> erreur ;
+   *   - antérieure à aujourd'hui -> avertissement (acceptée).
+   */
+  function validerSaisie(valeur, aujourdhui) {
+    var v = String(valeur || '').trim();
+    if (!v) { return { date: null, erreur: '', avertissement: '' }; }
+    var m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) { return { date: null, erreur: 'date invalide', avertissement: '' }; }
+    // Année d'abord : new Date(26, …) donnerait 1926.
+    if (+m[1] < 2020 || +m[1] > 2035) { return { date: null, erreur: 'année hors 2020-2035', avertissement: '' }; }
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (d.getFullYear() !== +m[1] || d.getMonth() !== +m[2] - 1 || d.getDate() !== +m[3]) {
+      return { date: null, erreur: 'date inexistante', avertissement: '' };
+    }
+    var avert = cleJour(d) < cleJour(aujourdhui) ? 'date dans le passé' : '';
+    return { date: d, erreur: '', avertissement: avert };
+  }
+
+  /** Texte du motif d'une ligne (« Autre… » remplacé par le texte libre). */
+  function texteMotif(m) {
+    if (!m || !m.choix) { return ''; }
+    if (m.choix === MOTIF_AUTRE) { return propre(m.texte) ? 'Autre : ' + propre(m.texte) : 'Autre'; }
+    return m.choix;
+  }
+
+  /**
+   * Modifications en attente : lignes dont la saisie est valide et différente
+   * du délai négocié actuel. saisies = { LC: "aaaa-mm-jj" }, motifs = { LC: {choix, texte} }.
+   * Renvoie { modifications: [{ ligne, ancien, nouveau, motif, avertissement }], erreurs: [{ ligne, erreur }] }
+   * dans l'ordre d'affichage.
+   */
+  function listeModifications(lignes, saisies, motifs, aujourdhui) {
+    var mods = [], erreurs = [];
+    lignes.slice().sort(comparerLignes).forEach(function (l) {
+      if (!saisies[l.lc]) { return; }
+      var v = validerSaisie(saisies[l.lc], aujourdhui);
+      if (v.erreur) { erreurs.push({ ligne: l, erreur: v.erreur }); return; }
+      if (!v.date || (l.negociee && cleJour(v.date) === cleJour(l.negociee))) { return; }
+      mods.push({ ligne: l, ancien: l.negociee, nouveau: v.date, motif: texteMotif(motifs[l.lc]), avertissement: v.avertissement });
+    });
+    return { modifications: mods, erreurs: erreurs };
+  }
+
+  /**
+   * Exécute les modifications une par une (jamais en parallèle).
+   * ecrire(mod) -> Promise<{ ok: bool, detail: string }> (simulée en v0.2, réelle en v0.3).
+   * onStatut(index, statut, detail) est appelé à chaque changement (EN COURS, OK, ECHEC, NON TRAITEE).
+   * Après ECHECS_MAX échecs consécutifs, les lignes restantes sont « NON TRAITEE ».
+   * Renvoie [{ mod, statut, detail }].
+   */
+  async function executerLot(mods, ecrire, onStatut) {
+    var res = [], echecsSuite = 0, arret = false;
+    var notifier = onStatut || function () {};
+    for (var i = 0; i < mods.length; i++) {
+      if (arret) {
+        res.push({ mod: mods[i], statut: 'NON TRAITEE', detail: 'arrêt après ' + ECHECS_MAX + ' échecs consécutifs' });
+        notifier(i, 'NON TRAITEE', res[i].detail);
+        continue;
+      }
+      notifier(i, 'EN COURS', '');
+      var r;
+      try { r = await ecrire(mods[i]); } catch (e) { r = { ok: false, detail: e && e.message ? e.message : String(e) }; }
+      if (r && r.ok) {
+        echecsSuite = 0;
+        res.push({ mod: mods[i], statut: 'OK', detail: r.detail || '' });
+      } else {
+        echecsSuite++;
+        res.push({ mod: mods[i], statut: 'ECHEC', detail: (r && r.detail) || 'échec sans détail' });
+        if (echecsSuite >= ECHECS_MAX) { arret = true; }
+      }
+      notifier(i, res[i].statut, res[i].detail);
+    }
+    return res;
+  }
+
+  /** Comptes par statut : { OK, ECHEC, IGNOREE, 'NON TRAITEE' }. */
+  function compterStatuts(resultats) {
+    var c = { 'OK': 0, 'ECHEC': 0, 'IGNOREE': 0, 'NON TRAITEE': 0 };
+    resultats.forEach(function (r) { c[r.statut] = (c[r.statut] || 0) + 1; });
+    return c;
+  }
+
+  // ---------------------------------------------------------------- journal CSV
+
+  function celluleCSV(v) {
+    var s = String(v === undefined || v === null ? '' : v);
+    return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  function horodatageTexte(d) {
+    return isoDate(d) + ' ' + deuxChiffres(d.getHours()) + ':' + deuxChiffres(d.getMinutes());
+  }
+
+  /**
+   * Journal CSV (séparateur « ; », fin de ligne CRLF, sans BOM : ajouté au téléchargement).
+   * meta = { env, utilisateur, commercial, horodatage (Date), simulation (bool) }.
+   */
+  function genererCSV(resultats, meta) {
+    var CRLF = String.fromCharCode(13, 10);
+    var entetes = ['horodatage', 'environnement', 'utilisateur', 'commercial', 'commande', 'lc', 'client', 'designation',
+      'ancien_delai', 'nouveau_delai', 'motif', 'statut', 'detail'];
+    var lignes = [entetes.join(';')];
+    resultats.forEach(function (r) {
+      var l = r.mod.ligne;
+      lignes.push([
+        horodatageTexte(meta.horodatage), meta.env + (meta.simulation ? ' (SIMULATION)' : ''), meta.utilisateur,
+        l.commercial, l.commande, l.lc, l.client, l.designation,
+        formatDate(r.mod.ancien), formatDate(r.mod.nouveau), r.mod.motif, r.statut, r.detail
+      ].map(celluleCSV).join(';'));
+    });
+    return lignes.join(CRLF) + CRLF;
+  }
+
+  /** Nom du fichier journal : maj_delais_PROD_20261203_1542.csv. */
+  function nomFichierCSV(env, d) {
+    return 'maj_delais_' + env + '_' + d.getFullYear() + deuxChiffres(d.getMonth() + 1) + deuxChiffres(d.getDate()) +
+      '_' + deuxChiffres(d.getHours()) + deuxChiffres(d.getMinutes()) + '.csv';
+  }
+
+  // ---------------------------------------------------------------- divers
 
   /**
    * Prénom de l'utilisateur connecté. Source 1 : champ caché #id_employe_detail
@@ -354,7 +549,7 @@
     return location.origin + location.pathname.replace(/\/Interfaces\/.*$/, '');
   }
 
-  /** Seule fonction réseau de la v0.1 : un GET, rien d'autre. */
+  /** Seule fonction réseau de la v0.2 : un GET, rien d'autre. */
   function lireGET(chemin) {
     return fetch(base() + chemin, { method: 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
       .then(function (r) {
@@ -385,6 +580,19 @@
     var avert = index.avertissements.slice();
     if (sans) { avert.push(sans + ' ligne(s) dont la commande est introuvable dans le tableau Commande : regroupées sous « ' + SANS_COMMERCIAL + ' ».'); }
     return { lignes: lignes, avertissements: avert, duree: Date.now() - t0, octets: reponses[0].length + reponses[1].length };
+  }
+
+  // =========================================================================
+  //  ÉCRITURE — SIMULÉE EN v0.2 (aucune requête)
+  // =========================================================================
+
+  var SIMULATION = true;
+
+  /** Écriture simulée : aucune requête, « OK » après une courte pause. */
+  function ecrireSimule() {
+    return new Promise(function (resolve) {
+      setTimeout(function () { resolve({ ok: true, detail: 'simulation : rien écrit dans Foxyz' }); }, 120);
+    });
   }
 
   // =========================================================================
@@ -425,7 +633,13 @@
 
   var etat = {
     donnees: null, commercial: null, horizon: 'fin_mois', dateLibre: null,
-    retards: true, recherche: '', horodatage: null
+    retards: true, recherche: '', horodatage: null,
+    saisies: {},      // { LC: "aaaa-mm-jj" } : nouveaux délais saisis (gardés quand on filtre)
+    motifs: {},       // { LC: { choix, texte } }
+    selection: {},    // { LC: true }
+    visibles: [],     // lignes affichées (après filtre)
+    mode: 'saisie',   // 'saisie' | 'apercu' | 'execution' | 'rapport'
+    lot: null         // { modifications, resultats, horodatage }
   };
   var refs = null;
 
@@ -436,12 +650,20 @@
     '#foxyz_maj_delais button{width:auto !important;min-width:0 !important;margin:0;}',
     '#foxyz_maj_delais .mjd-btn{font-size:12px;padding:4px 10px;border:1px solid #ccc;background:#fff;border-radius:4px;cursor:pointer;}',
     '#foxyz_maj_delais .mjd-btn:hover{border-color:' + COULEUR + ';}',
+    '#foxyz_maj_delais .mjd-btn:disabled{opacity:.45;cursor:default;}',
+    '#foxyz_maj_delais .mjd-princ{font-size:13px;padding:6px 14px;background:' + COULEUR + ';color:#fff;border:0;border-radius:4px;cursor:pointer;font-weight:bold;}',
+    '#foxyz_maj_delais .mjd-princ:disabled{opacity:.45;cursor:default;}',
     '#foxyz_maj_delais a.mjd-lien{color:' + COULEUR + ';text-decoration:none;font-weight:bold;}',
     '#foxyz_maj_delais a.mjd-lien:hover{text-decoration:underline;}',
     '#foxyz_maj_delais tr.mjd-retard td.mjd-neg{color:#B71C1C;font-weight:bold;}',
+    '#foxyz_maj_delais tr.mjd-modif td{background:#FFF3E0;}',
+    '#foxyz_maj_delais tr.mjd-erreur td{background:#FDECEA;}',
+    '#foxyz_maj_delais tr.mjd-sel td:first-child{box-shadow:inset 3px 0 0 ' + COULEUR + ';}',
     '#foxyz_maj_delais .mjd-gris{color:#888;font-size:11px;}',
+    '#foxyz_maj_delais .mjd-msg{font-size:11px;margin-top:2px;}',
     '#foxyz_maj_delais .mjd-badge{display:inline-block;font-size:11px;border-radius:8px;padding:1px 6px;margin-left:4px;}',
-    '#foxyz_maj_delais input[type=date],#foxyz_maj_delais select,#foxyz_maj_delais input[type=search]{font-size:13px;padding:3px 5px;width:auto !important;}'
+    '#foxyz_maj_delais input[type=date],#foxyz_maj_delais select,#foxyz_maj_delais input[type=search],#foxyz_maj_delais input[type=number],#foxyz_maj_delais input.mjd-texte{font-size:13px;padding:3px 5px;width:auto !important;}',
+    '#foxyz_maj_delais .mjd-barre{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}'
   ].join(NL);
 
   function style(el, css) { el.style.cssText = css; return el; }
@@ -449,6 +671,17 @@
   function esc(s) {
     return String(s === undefined || s === null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function aujourdhuiMinuit() {
+    var a = new Date();
+    return new Date(a.getFullYear(), a.getMonth(), a.getDate());
+  }
+
+  function optionsMotif(choisi) {
+    return '<option value="">—</option>' + MOTIFS.map(function (m) {
+      return '<option' + (m === choisi ? ' selected' : '') + '>' + esc(m) + '</option>';
+    }).join('');
   }
 
   function creerPanneau() {
@@ -464,8 +697,8 @@
     var entete = style(document.createElement('div'), 'display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;border-bottom:2px solid ' + COULEUR + ';');
     entete.innerHTML =
       '<b style="color:' + COULEUR + ';font-size:16px;">MAJ délais commandes</b>' +
-      '<span title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
-      '<span class="mjd-gris">v0.1 — lecture seule</span>' +
+      '<span data-r="env" title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
+      (SIMULATION ? '<span title="v0.2 : aucune écriture dans Foxyz" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.2 — SIMULATION</span>' : '') +
       '<label>Commercial <select data-r="commercial"></select></label>' +
       '<label>Horizon <select data-r="horizon">' +
         '<option value="fin_mois">Fin du mois</option>' +
@@ -479,7 +712,7 @@
       '<label><input type="checkbox" data-r="retards" checked> Inclure les retards</label>' +
       '<input type="search" data-r="recherche" placeholder="Rechercher (client, cde, LC, article…)" style="width:240px;">' +
       '<span style="flex:1"></span>' +
-      '<button data-r="actualiser" style="font-size:12px;padding:5px 12px;background:' + COULEUR + ';color:#fff;border:0;border-radius:4px;cursor:pointer;">Actualiser</button>' +
+      '<button data-r="actualiser" class="mjd-btn">Actualiser</button>' +
       '<span data-r="fermer" title="Fermer" style="cursor:pointer;font-weight:bold;font-size:20px;color:#888;padding:0 6px;">✕</span>' +
       '<div data-r="compteurs" style="flex-basis:100%;font-weight:bold;"></div>' +
       '<div data-r="horodatage" style="flex-basis:100%;color:#777;font-size:11px;"></div>';
@@ -489,14 +722,33 @@
     boite.appendChild(bandeau);
     var info = style(document.createElement('div'), 'display:none;padding:6px 14px;background:#FFF8E1;color:#6D4C00;border-bottom:1px solid #FFE082;white-space:pre-wrap;font-size:12px;');
     boite.appendChild(info);
+    // Barre d'actions groupées (visible quand au moins une ligne est sélectionnée).
+    var barreSel = style(document.createElement('div'), 'display:none;padding:6px 14px;background:#E3F2FD;border-bottom:1px solid #BBDEFB;');
+    barreSel.className = 'mjd-barre';
+    barreSel.innerHTML =
+      '<b data-r="nbsel"></b>' +
+      '<span>Fixer au <input type="date" data-r="g_date"> <button class="mjd-btn" data-g="fixer">Appliquer</button></span>' +
+      '<span>· Décaler de <input type="number" data-r="g_jours" value="5" step="1" style="width:60px !important;"> jours ouvrés <button class="mjd-btn" data-g="decaler">Appliquer</button></span>' +
+      '<span>· Motif <select data-r="g_motif">' + optionsMotif('') + '</select> <input type="search" class="mjd-texte" data-r="g_motif_texte" placeholder="précisez" style="display:none;width:150px !important;"> <button class="mjd-btn" data-g="motif">Appliquer</button></span>' +
+      '<span>· <button class="mjd-btn" data-g="effacer">Effacer les saisies</button></span>' +
+      '<span style="flex:1"></span>' +
+      '<button class="mjd-btn" data-g="tout">Tout sélectionner (filtre)</button>' +
+      '<button class="mjd-btn" data-g="aucun">Désélectionner</button>' +
+      '<span data-r="g_msg" style="flex-basis:100%;font-size:11px;color:#0D47A1;"></span>';
+    boite.appendChild(barreSel);
     var corps = style(document.createElement('div'), 'flex:1;overflow:auto;');
     boite.appendChild(corps);
+    // Pied : modifications en attente + validation, puis aperçu / exécution / rapport.
+    var pied = style(document.createElement('div'), 'border-top:2px solid ' + COULEUR + ';padding:8px 14px;background:#fafafa;max-height:55%;overflow:auto;');
+    boite.appendChild(pied);
 
-    function q(nom) { return entete.querySelector('[data-r="' + nom + '"]'); }
+    function q(nom) { return boite.querySelector('[data-r="' + nom + '"]'); }
     var r = {
-      fond: fond, corps: corps, bandeau: bandeau, info: info,
+      fond: fond, corps: corps, bandeau: bandeau, info: info, barreSel: barreSel, pied: pied,
       commercial: q('commercial'), horizon: q('horizon'), datelibre: q('datelibre'),
-      retards: q('retards'), recherche: q('recherche'), compteurs: q('compteurs'), horodatage: q('horodatage')
+      retards: q('retards'), recherche: q('recherche'), compteurs: q('compteurs'), horodatage: q('horodatage'),
+      nbsel: q('nbsel'), gDate: q('g_date'), gJours: q('g_jours'), gMotif: q('g_motif'), gMotifTexte: q('g_motif_texte'), gMsg: q('g_msg'),
+      actualiser: q('actualiser')
     };
     r.commercial.onchange = function () { etat.commercial = r.commercial.value; rendre(); };
     r.horizon.onchange = function () {
@@ -507,15 +759,80 @@
     r.datelibre.onchange = function () { etat.dateLibre = lireDate(r.datelibre.value); rendre(); };
     r.retards.onchange = function () { etat.retards = r.retards.checked; rendre(); };
     r.recherche.oninput = function () { etat.recherche = r.recherche.value; rendre(); };
-    q('actualiser').onclick = function () { lancerChargement(); };
+    r.actualiser.onclick = function () {
+      if (nbSaisies() && !window.__mjd_confirme_actualiser) {
+        // Pas de window.confirm() : on prévient dans le pied, un 2e clic confirme.
+        window.__mjd_confirme_actualiser = true;
+        r.gMsg.textContent = '';
+        afficherMessagePied('Actualiser relit Foxyz. Vos ' + nbSaisies() + ' saisie(s) sont gardées pour les lignes encore en cours. Recliquez sur Actualiser pour confirmer.');
+        setTimeout(function () { window.__mjd_confirme_actualiser = false; }, 5000);
+        return;
+      }
+      window.__mjd_confirme_actualiser = false;
+      lancerChargement();
+    };
     q('fermer').onclick = fermerPanneau;
-    // Liens vers les fiches : nouvel onglet (le panneau masque la page Foxyz).
+
+    // Barre d'actions groupées.
+    r.gMotif.onchange = function () { r.gMotifTexte.style.display = r.gMotif.value === MOTIF_AUTRE ? '' : 'none'; };
+    barreSel.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-g]');
+      if (b) { actionGroupee(b.getAttribute('data-g')); }
+    });
+
+    // Tableau : liens, cases, saisies, motifs (délégation d'événements).
     corps.addEventListener('click', function (ev) {
       var a = ev.target.closest('a[data-fiche]');
       if (!a) { return; }
       ev.preventDefault();
       window.open(urlFiche(a.getAttribute('data-fiche')), '_blank');
     });
+    corps.addEventListener('change', function (ev) {
+      var el = ev.target, lc = el.getAttribute('data-lc');
+      if (el.getAttribute('data-r') === 'toutcocher') {
+        etat.visibles.forEach(function (l) { if (el.checked) { etat.selection[l.lc] = true; } else { delete etat.selection[l.lc]; } });
+        rendre();
+        return;
+      }
+      if (!lc) { return; }
+      var k = el.getAttribute('data-k');
+      if (k === 'sel') {
+        if (el.checked) { etat.selection[lc] = true; } else { delete etat.selection[lc]; }
+      } else if (k === 'delai') {
+        if (el.value) { etat.saisies[lc] = el.value; } else { delete etat.saisies[lc]; }
+      } else if (k === 'motif') {
+        etat.motifs[lc] = { choix: el.value, texte: (etat.motifs[lc] || {}).texte || '' };
+      } else if (k === 'motiftexte') {
+        etat.motifs[lc] = { choix: MOTIF_AUTRE, texte: el.value };
+      }
+      // Choix « Autre… » : on redessine la cellule motif pour faire apparaître le champ texte.
+      majLigne(lc, k === 'motif');
+      majCompteursSaisie();
+    });
+    // Saisie clavier dans une date : contrôle dès que la valeur change.
+    corps.addEventListener('input', function (ev) {
+      var el = ev.target;
+      if (el.getAttribute('data-k') === 'delai') {
+        var lc = el.getAttribute('data-lc');
+        if (el.value) { etat.saisies[lc] = el.value; } else { delete etat.saisies[lc]; }
+        majLigne(lc);
+        majCompteursSaisie();
+      }
+    });
+    pied.addEventListener('click', function (ev) {
+      var a = ev.target.closest('a[data-fiche]');
+      if (a) {
+        ev.preventDefault();
+        window.open(urlFiche(a.getAttribute('data-fiche')), '_blank');
+        return;
+      }
+      var b = ev.target.closest('[data-p]');
+      if (b) { actionPied(b.getAttribute('data-p')); }
+    });
+    pied.addEventListener('input', function (ev) {
+      if (ev.target.getAttribute('data-r') === 'confnb') { majBoutonConfirmer(); }
+    });
+
     r.horizon.value = etat.horizon;
     r.retards.checked = etat.retards;
     document.body.appendChild(fond);
@@ -524,9 +841,12 @@
 
   function fermerPanneau() {
     if (!refs) { return; }
+    if (etat.mode === 'execution') { return; } // ne jamais fermer pendant une écriture
     refs.fond.remove();
     refs = null;
     etat.donnees = null;
+    etat.saisies = {}; etat.motifs = {}; etat.selection = {};
+    etat.mode = 'saisie'; etat.lot = null;
   }
 
   function ouvrirPanneau() {
@@ -537,15 +857,23 @@
 
   async function lancerChargement() {
     if (!refs) { return; }
+    etat.mode = 'saisie'; etat.lot = null;
     refs.bandeau.style.display = 'none';
     refs.info.style.display = 'none';
     refs.compteurs.textContent = '';
     refs.corps.innerHTML = '<div style="padding:40px;text-align:center;color:#555;font-size:14px;">Chargement…</div>';
+    refs.pied.innerHTML = '';
     try {
       var d = await charger();
       if (!refs) { return; }
       etat.donnees = d;
       etat.horodatage = new Date();
+      // Saisies gardées seulement pour les lignes encore en cours.
+      var existe = {};
+      d.lignes.forEach(function (l) { existe[l.lc] = true; });
+      ['saisies', 'motifs', 'selection'].forEach(function (cle) {
+        Object.keys(etat[cle]).forEach(function (lc) { if (!existe[lc]) { delete etat[cle][lc]; } });
+      });
       var champMoi = document.querySelector('#id_employe_detail');
       var moi = prenomUtilisateur(champMoi ? champMoi.value : '', document.title);
       var commerciaux = listeCommerciaux(d.lignes);
@@ -572,19 +900,102 @@
     }
   }
 
+  // ---------------------------------------------------------------- rendu du tableau
+
   function lienCde(l) {
     var chemin = '../Formulaires/revue_contrat.php?id_commande=' + l.commande;
     return '<a href="#" class="mjd-lien" data-fiche="' + esc(chemin) + '" title="Ouvrir la revue des exigences de la commande ' + esc(l.commande) + ' (nouvel onglet)">Cde ' + esc(l.commande) + '</a>';
   }
 
+  function nbSaisies() {
+    if (!etat.donnees) { return 0; }
+    return listeModifications(etat.donnees.lignes, etat.saisies, etat.motifs, aujourdhuiMinuit()).modifications.length;
+  }
+
+  /** État d'une ligne : { modifiee, erreur, avertissement }. */
+  function etatLigne(l, aujourdhui) {
+    var v = validerSaisie(etat.saisies[l.lc], aujourdhui);
+    var modifiee = !!v.date && !(l.negociee && cleJour(v.date) === cleJour(l.negociee));
+    return { modifiee: modifiee, erreur: v.erreur, avertissement: modifiee ? v.avertissement : '', identique: !!v.date && !modifiee };
+  }
+
+  function celluleMotif(l, modifiee) {
+    if (!modifiee) { return ''; }
+    var m = etat.motifs[l.lc] || {};
+    return '<select data-lc="' + esc(l.lc) + '" data-k="motif">' + optionsMotif(m.choix || '') + '</select>' +
+      (m.choix === MOTIF_AUTRE ? '<br><input type="search" class="mjd-texte" data-lc="' + esc(l.lc) + '" data-k="motiftexte" value="' + esc(m.texte || '') + '" placeholder="précisez" style="width:140px !important;margin-top:3px;">' : '');
+  }
+
+  function htmlLigne(l, aujourdhui, avecOF, tous) {
+    var retard = estEnRetard(l, aujourdhui);
+    var e = etatLigne(l, aujourdhui);
+    var classes = [retard ? 'mjd-retard' : '', e.modifiee ? 'mjd-modif' : '', e.erreur ? 'mjd-erreur' : '', etat.selection[l.lc] ? 'mjd-sel' : ''].join(' ');
+    var qte = esc(l.quantite);
+    if (l.qteLivree && !/^0(,0+)?$/.test(l.qteLivree)) {
+      qte += '<span class="mjd-badge" style="background:#E3F2FD;color:#0D47A1;" title="Livraison partielle">livré ' + esc(l.qteLivree) + '</span>';
+    }
+    var msg = e.erreur ? '<div class="mjd-msg" style="color:#B71C1C;">' + esc(e.erreur) + '</div>' :
+      e.avertissement ? '<div class="mjd-msg" style="color:#E65100;">⚠ ' + esc(e.avertissement) + '</div>' :
+      e.identique ? '<div class="mjd-msg mjd-gris">identique : rien à faire</div>' : '';
+    return '<tr data-lc="' + esc(l.lc) + '" class="' + classes + '">' +
+      '<td><input type="checkbox" data-lc="' + esc(l.lc) + '" data-k="sel"' + (etat.selection[l.lc] ? ' checked' : '') + '></td>' +
+      '<td style="white-space:nowrap;">' + lienCde(l) + '</td>' +
+      '<td>' + esc(l.lc) + '</td>' +
+      '<td>' + esc(l.client) + '</td>' +
+      '<td>' + esc(l.refClient) + (l.contact ? '<div class="mjd-gris">' + esc(l.contact) + '</div>' : '') + '</td>' +
+      '<td title="' + esc(l.detail) + '" style="max-width:340px;">' + esc(l.designation) +
+        (l.revueValidee ? '' : '<span class="mjd-badge" style="background:#FFF3E0;color:#E65100;">revue non validée</span>') + '</td>' +
+      '<td style="white-space:nowrap;">' + qte + '</td>' +
+      (avecOF ? '<td>' + esc(l.of) + '</td><td style="white-space:nowrap;">' + esc(l.totalHT) + '</td>' : '') +
+      '<td style="white-space:nowrap;">' + formatDate(l.souhaitee) + '</td>' +
+      '<td style="white-space:nowrap;">' + formatDate(l.planifiee) + '</td>' +
+      '<td class="mjd-neg" style="white-space:nowrap;">' + (l.negociee ? formatDate(l.negociee) : '<i>vide</i>') + (retard ? ' ▲' : '') + '</td>' +
+      '<td style="white-space:nowrap;"><input type="date" data-lc="' + esc(l.lc) + '" data-k="delai" value="' + esc(etat.saisies[l.lc] || '') + '" min="2020-01-01" max="2035-12-31">' + msg + '</td>' +
+      '<td data-cell="motif">' + celluleMotif(l, e.modifiee) + '</td>' +
+      (tous ? '<td>' + esc(l.commercial) + '</td>' : '') +
+      '</tr>';
+  }
+
+  /** Met à jour une seule ligne (sans redessiner le tableau : le focus est gardé). */
+  function majLigne(lc, forcerMotif) {
+    if (!refs || !etat.donnees) { return; }
+    var tr = refs.corps.querySelector('tr[data-lc="' + lc + '"]');
+    var l = etat.donnees.lignes.filter(function (x) { return x.lc === lc; })[0];
+    if (!tr || !l) { return; }
+    var a = aujourdhuiMinuit(), e = etatLigne(l, a);
+    tr.classList.toggle('mjd-modif', e.modifiee);
+    tr.classList.toggle('mjd-erreur', !!e.erreur);
+    tr.classList.toggle('mjd-sel', !!etat.selection[lc]);
+    var champ = tr.querySelector('input[data-k="delai"]');
+    var ancienMsg = champ.parentNode.querySelector('.mjd-msg');
+    if (ancienMsg) { ancienMsg.remove(); }
+    var texte = e.erreur || (e.avertissement ? '⚠ ' + e.avertissement : '') || (e.identique ? 'identique : rien à faire' : '');
+    if (texte) {
+      var div = document.createElement('div');
+      div.className = 'mjd-msg' + (e.identique && !e.erreur ? ' mjd-gris' : '');
+      div.style.color = e.erreur ? '#B71C1C' : (e.avertissement ? '#E65100' : '');
+      div.textContent = texte;
+      champ.parentNode.appendChild(div);
+    }
+    var cm = tr.querySelector('[data-cell="motif"]');
+    // Ne pas redessiner la cellule pendant qu'on tape le texte libre (perte du focus).
+    var focusMotif = cm.contains(document.activeElement);
+    if (forcerMotif || !focusMotif) {
+      cm.innerHTML = celluleMotif(l, e.modifiee);
+      var texte2 = cm.querySelector('input[data-k="motiftexte"]');
+      if (forcerMotif && texte2) { texte2.focus(); }
+    }
+  }
+
   function rendre() {
     if (!refs || !etat.donnees) { return; }
-    var aujourdhui = new Date();
-    aujourdhui = new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate());
+    if (etat.mode !== 'saisie') { rendrePied(); return; }
+    var aujourdhui = aujourdhuiMinuit();
     var fin = finHorizon(etat.horizon, aujourdhui, etat.dateLibre);
     var lignes = filtrerLignes(etat.donnees.lignes, {
       commercial: etat.commercial, fin: fin, retards: etat.retards, recherche: etat.recherche, aujourdhui: aujourdhui
     });
+    etat.visibles = lignes;
     var nbRetard = lignes.filter(function (l) { return estEnRetard(l, aujourdhui); }).length;
     var nbSansDelai = lignes.filter(function (l) { return !l.negociee; }).length;
     refs.compteurs.innerHTML = esc(lignes.length) + ' ligne(s)' +
@@ -593,38 +1004,229 @@
       (fin ? ' <span class="mjd-gris">(délai négocié jusqu\'au ' + formatDate(fin) + ')</span>' : '');
 
     var avecOF = etat.donnees.lignes.some(function (l) { return l.of || l.totalHT; });
+    var tous = etat.commercial === '*';
+    var toutCoche = lignes.length && lignes.every(function (l) { return etat.selection[l.lc]; });
     var h = '<table style="border-collapse:collapse;width:100%;"><thead><tr>' +
+      '<th><input type="checkbox" data-r="toutcocher" title="Sélectionner les lignes affichées"' + (toutCoche ? ' checked' : '') + '></th>' +
       '<th>Cde</th><th>LC</th><th>Client</th><th>Réf. client</th><th>Article / désignation</th><th>Qté</th>' +
       (avecOF ? '<th>OF</th><th>Total HT</th>' : '') +
-      '<th>Souhaitée</th><th>Planifiée</th><th>Négociée</th>' +
-      (etat.commercial === '*' ? '<th>Commercial</th>' : '') +
+      '<th>Souhaitée</th><th>Planifiée</th><th>Négociée</th><th style="color:' + COULEUR + ';">Nouveau délai</th><th>Motif</th>' +
+      (tous ? '<th>Commercial</th>' : '') +
       '</tr></thead><tbody>';
     if (!lignes.length) {
-      h += '<tr><td colspan="14" style="padding:30px;text-align:center;color:#777;">Aucune ligne sur cet horizon.</td></tr>';
+      h += '<tr><td colspan="17" style="padding:30px;text-align:center;color:#777;">Aucune ligne sur cet horizon.</td></tr>';
     }
-    lignes.forEach(function (l) {
-      var retard = estEnRetard(l, aujourdhui);
-      var qte = esc(l.quantite);
-      if (l.qteLivree && l.qteLivree !== '0' && l.qteLivree !== '0,00') {
-        qte += '<span class="mjd-badge" style="background:#E3F2FD;color:#0D47A1;" title="Livraison partielle">livré ' + esc(l.qteLivree) + '</span>';
-      }
-      h += '<tr class="' + (retard ? 'mjd-retard' : '') + '">' +
-        '<td style="white-space:nowrap;">' + lienCde(l) + '</td>' +
-        '<td>' + esc(l.lc) + '</td>' +
-        '<td>' + esc(l.client) + '</td>' +
-        '<td>' + esc(l.refClient) + (l.contact ? '<div class="mjd-gris">' + esc(l.contact) + '</div>' : '') + '</td>' +
-        '<td title="' + esc(l.detail) + '" style="max-width:380px;">' + esc(l.designation) +
-          (l.revueValidee ? '' : '<span class="mjd-badge" style="background:#FFF3E0;color:#E65100;">revue non validée</span>') + '</td>' +
-        '<td style="white-space:nowrap;">' + qte + '</td>' +
-        (avecOF ? '<td>' + esc(l.of) + '</td><td style="white-space:nowrap;">' + esc(l.totalHT) + '</td>' : '') +
-        '<td style="white-space:nowrap;">' + formatDate(l.souhaitee) + '</td>' +
-        '<td style="white-space:nowrap;">' + formatDate(l.planifiee) + '</td>' +
-        '<td class="mjd-neg" style="white-space:nowrap;">' + (l.negociee ? formatDate(l.negociee) : '<i>vide</i>') + (retard ? ' ▲' : '') + '</td>' +
-        (etat.commercial === '*' ? '<td>' + esc(l.commercial) + '</td>' : '') +
-        '</tr>';
-    });
+    lignes.forEach(function (l) { h += htmlLigne(l, aujourdhui, avecOF, tous); });
     h += '</tbody></table>';
     refs.corps.innerHTML = h;
+    majCompteursSaisie();
+  }
+
+  /** Barre de sélection + pied (modifications en attente). */
+  function majCompteursSaisie() {
+    if (!refs || !etat.donnees) { return; }
+    var nbSel = Object.keys(etat.selection).length;
+    refs.barreSel.style.display = nbSel && etat.mode === 'saisie' ? 'flex' : 'none';
+    refs.nbsel.textContent = nbSel + ' ligne(s) sélectionnée(s)';
+    var cb = refs.corps.querySelector('[data-r="toutcocher"]');
+    if (cb) { cb.checked = etat.visibles.length > 0 && etat.visibles.every(function (l) { return etat.selection[l.lc]; }); }
+    if (etat.mode === 'saisie') { rendrePied(); }
+  }
+
+  function afficherMessagePied(texte) {
+    if (!refs) { return; }
+    var m = refs.pied.querySelector('[data-r="piedmsg"]');
+    if (m) { m.textContent = texte; }
+  }
+
+  // ---------------------------------------------------------------- actions groupées
+
+  function lignesSelectionnees() {
+    return etat.donnees.lignes.filter(function (l) { return etat.selection[l.lc]; });
+  }
+
+  function actionGroupee(action) {
+    var sel = lignesSelectionnees(), msg = '';
+    if (action === 'tout') {
+      etat.visibles.forEach(function (l) { etat.selection[l.lc] = true; });
+    } else if (action === 'aucun') {
+      etat.selection = {};
+    } else if (action === 'effacer') {
+      sel.forEach(function (l) { delete etat.saisies[l.lc]; delete etat.motifs[l.lc]; });
+      msg = 'Saisies effacées sur ' + sel.length + ' ligne(s).';
+    } else if (action === 'fixer') {
+      var v = validerSaisie(refs.gDate.value, aujourdhuiMinuit());
+      if (!v.date) { refs.gMsg.textContent = 'Date à appliquer : ' + (v.erreur || 'à renseigner') + '.'; return; }
+      sel.forEach(function (l) { etat.saisies[l.lc] = isoDate(v.date); });
+      msg = formatDate(v.date) + ' appliqué à ' + sel.length + ' ligne(s).' + (v.avertissement ? ' ⚠ ' + v.avertissement + '.' : '');
+    } else if (action === 'decaler') {
+      var n = parseInt(refs.gJours.value, 10);
+      if (!n || isNaN(n) || Math.abs(n) > 250) { refs.gMsg.textContent = 'Nombre de jours ouvrés invalide (entre -250 et 250, différent de 0).'; return; }
+      // Base : le nouveau délai déjà saisi s'il est valide, sinon le délai négocié actuel.
+      var faits = 0, sautes = 0;
+      sel.forEach(function (l) {
+        var s = validerSaisie(etat.saisies[l.lc], aujourdhuiMinuit());
+        var baseDate = s.date || l.negociee;
+        if (!baseDate) { sautes++; return; }
+        etat.saisies[l.lc] = isoDate(ajouterJoursOuvres(baseDate, n));
+        faits++;
+      });
+      msg = 'Décalé de ' + n + ' jour(s) ouvré(s) : ' + faits + ' ligne(s)' + (sautes ? ', ' + sautes + ' sans délai ignorée(s)' : '') + '.';
+    } else if (action === 'motif') {
+      var choix = refs.gMotif.value;
+      sel.forEach(function (l) {
+        if (choix) { etat.motifs[l.lc] = { choix: choix, texte: choix === MOTIF_AUTRE ? refs.gMotifTexte.value : '' }; } else { delete etat.motifs[l.lc]; }
+      });
+      msg = 'Motif appliqué à ' + sel.length + ' ligne(s) (visible sur les lignes modifiées).';
+    }
+    rendre();
+    refs.gMsg.textContent = msg;
+  }
+
+  // ---------------------------------------------------------------- pied : aperçu, exécution, rapport
+
+  function rendrePied() {
+    if (!refs || !etat.donnees) { return; }
+    var a = aujourdhuiMinuit();
+    if (etat.mode === 'saisie') {
+      var lm = listeModifications(etat.donnees.lignes, etat.saisies, etat.motifs, a);
+      var nb = lm.modifications.length;
+      var visibles = {};
+      etat.visibles.forEach(function (l) { visibles[l.lc] = true; });
+      var horsFiltre = lm.modifications.filter(function (m) { return !visibles[m.ligne.lc]; }).length;
+      refs.pied.innerHTML = '<div class="mjd-barre">' +
+        '<b>' + nb + ' modification(s) en attente</b>' +
+        (horsFiltre ? '<span class="mjd-gris">dont ' + horsFiltre + ' hors filtre</span>' : '') +
+        (lm.erreurs.length ? '<span style="color:#B71C1C;">' + lm.erreurs.length + ' saisie(s) invalide(s) à corriger</span>' : '') +
+        '<span style="flex:1"></span>' +
+        '<button class="mjd-btn" data-p="annuler"' + (nb || lm.erreurs.length ? '' : ' disabled') + '>Annuler toutes les saisies</button>' +
+        '<button class="mjd-princ" data-p="valider"' + (nb && !lm.erreurs.length ? '' : ' disabled') + '>Valider →</button>' +
+        '<span data-r="piedmsg" style="flex-basis:100%;font-size:11px;color:#6D4C00;"></span>' +
+        '</div>';
+      return;
+    }
+    var lot = etat.lot, mods = lot.modifications;
+    var h = '';
+    if (etat.mode === 'apercu') {
+      h += '<div style="font-weight:bold;font-size:14px;margin-bottom:6px;">' + mods.length + ' ligne(s) vont être modifiées sur ' +
+        '<span style="color:' + (ENV === 'PROD' ? '#B71C1C' : '#2E7D32') + ';">' + ENV + '</span>' +
+        (SIMULATION ? ' <span style="background:#455A64;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;">SIMULATION : rien ne sera écrit dans Foxyz</span>' : '') + '</div>';
+    } else if (etat.mode === 'execution') {
+      h += '<div style="font-weight:bold;font-size:14px;margin-bottom:6px;">Écriture en cours… ne fermez pas cet onglet.</div>';
+    } else {
+      var c = compterStatuts(lot.resultats);
+      h += '<div style="font-weight:bold;font-size:14px;margin-bottom:6px;">Terminé' + (SIMULATION ? ' (SIMULATION : données Foxyz inchangées)' : '') + ' — ' +
+        '<span style="color:#2E7D32;">' + c.OK + ' modifiée(s)</span> · ' +
+        '<span style="color:#B71C1C;">' + c.ECHEC + ' en échec</span> · ' +
+        c.IGNOREE + ' ignorée(s) · ' + c['NON TRAITEE'] + ' non traitée(s)</div>';
+    }
+    h += '<table style="border-collapse:collapse;width:100%;font-size:12px;"><thead><tr><th>Cde</th><th>LC</th><th>Article</th><th>Ancien</th><th></th><th>Nouveau</th><th>Motif</th><th>Statut</th></tr></thead><tbody>';
+    mods.forEach(function (m, i) {
+      var r = lot.resultats ? lot.resultats[i] : null;
+      var st = lot.statuts ? lot.statuts[i] : null;
+      var statut = r ? r.statut : (st ? st.statut : '');
+      var detail = r ? r.detail : (st ? st.detail : '');
+      var icone = { 'EN COURS': '⏳', 'OK': '✅', 'ECHEC': '❌', 'NON TRAITEE': '⏸', 'IGNOREE': '⏭' }[statut] || '';
+      h += '<tr><td>' + lienCde(m.ligne) + '</td><td>' + esc(m.ligne.lc) + '</td><td>' + esc(m.ligne.designation) + '</td>' +
+        '<td>' + (m.ancien ? formatDate(m.ancien) : '<i>vide</i>') + '</td><td>→</td>' +
+        '<td><b>' + formatDate(m.nouveau) + '</b>' + (m.avertissement ? ' <span style="color:#E65100;">⚠ ' + esc(m.avertissement) + '</span>' : '') + '</td>' +
+        '<td>' + esc(m.motif) + '</td>' +
+        '<td>' + icone + ' ' + esc(statut === 'OK' && SIMULATION ? 'OK (simulé)' : statut) + (detail && statut !== 'OK' ? ' <span class="mjd-gris">' + esc(detail) + '</span>' : '') + '</td></tr>';
+    });
+    h += '</tbody></table>';
+    if (etat.mode === 'apercu') {
+      h += '<div class="mjd-barre" style="margin-top:8px;">' +
+        (ENV === 'PROD' ? '<label style="color:#B71C1C;font-weight:bold;">Tapez ' + mods.length + ' pour confirmer : <input type="number" data-r="confnb" style="width:70px !important;"></label>' : '') +
+        '<button class="mjd-princ" data-p="confirmer"' + (ENV === 'PROD' ? ' disabled' : '') + '>' + (SIMULATION ? 'Confirmer (simulation)' : 'Confirmer l\'écriture') + '</button>' +
+        '<button class="mjd-btn" data-p="retour">← Retour à la saisie</button>' +
+        '</div>';
+    } else if (etat.mode === 'rapport') {
+      var cdes = [];
+      mods.forEach(function (m) { if (cdes.indexOf(m.ligne.commande) === -1) { cdes.push(m.ligne.commande); } });
+      h += '<div class="mjd-barre" style="margin-top:8px;">' +
+        '<button class="mjd-princ" data-p="csv">Télécharger le journal CSV</button>' +
+        '<button class="mjd-btn" data-p="fin">Retour au récap</button>' +
+        '<span class="mjd-gris" style="flex-basis:100%;">Commandes touchées (revue des exigences, pour imprimer / envoyer l\'ARC si besoin) : ' +
+          cdes.map(function (n) { return lienCde({ commande: n }); }).join(' · ') + '</span>' +
+        '</div>';
+    }
+    refs.pied.innerHTML = h;
+  }
+
+  function majBoutonConfirmer() {
+    var champ = refs.pied.querySelector('[data-r="confnb"]');
+    var b = refs.pied.querySelector('[data-p="confirmer"]');
+    if (champ && b) { b.disabled = String(champ.value).trim() !== String(etat.lot.modifications.length); }
+  }
+
+  /** Bascule l'interface entre saisie et aperçu / exécution / rapport. */
+  function changerMode(mode) {
+    etat.mode = mode;
+    var enSaisie = mode === 'saisie';
+    refs.corps.style.display = enSaisie ? '' : 'none';
+    refs.pied.style.maxHeight = enSaisie ? '55%' : 'none';
+    refs.pied.style.flex = enSaisie ? '' : '1';
+    [refs.commercial, refs.horizon, refs.datelibre, refs.retards, refs.recherche, refs.actualiser].forEach(function (el) { el.disabled = !enSaisie; });
+    majCompteursSaisie();
+    if (enSaisie) { rendre(); } else { rendrePied(); }
+  }
+
+  async function actionPied(action) {
+    if (action === 'annuler') {
+      etat.saisies = {}; etat.motifs = {};
+      rendre();
+    } else if (action === 'valider') {
+      var lm = listeModifications(etat.donnees.lignes, etat.saisies, etat.motifs, aujourdhuiMinuit());
+      if (!lm.modifications.length || lm.erreurs.length) { return; }
+      etat.lot = { modifications: lm.modifications, statuts: [], resultats: null, horodatage: null };
+      changerMode('apercu');
+    } else if (action === 'retour') {
+      etat.lot = null;
+      changerMode('saisie');
+    } else if (action === 'confirmer') {
+      var b = refs.pied.querySelector('[data-p="confirmer"]');
+      if (!b || b.disabled) { return; }
+      await executer();
+    } else if (action === 'csv') {
+      telechargerCSV();
+    } else if (action === 'fin') {
+      // Les lignes traitées avec succès perdent leur saisie ; les autres la gardent.
+      etat.lot.resultats.forEach(function (r) {
+        if (r.statut === 'OK') { delete etat.saisies[r.mod.ligne.lc]; delete etat.motifs[r.mod.ligne.lc]; delete etat.selection[r.mod.ligne.lc]; }
+      });
+      etat.lot = null;
+      if (SIMULATION) { changerMode('saisie'); } else { etat.mode = 'saisie'; lancerChargement(); }
+    }
+  }
+
+  async function executer() {
+    var lot = etat.lot;
+    lot.horodatage = new Date();
+    changerMode('execution');
+    lot.resultats = await executerLot(lot.modifications, ecrireSimule, function (i, statut, detail) {
+      lot.statuts[i] = { statut: statut, detail: detail };
+      if (refs) { rendrePied(); }
+    });
+    if (!refs) { return; }
+    changerMode('rapport');
+  }
+
+  function telechargerCSV() {
+    var lot = etat.lot;
+    var champMoi = document.querySelector('#id_employe_detail');
+    var csv = genererCSV(lot.resultats, {
+      env: ENV, simulation: SIMULATION, horodatage: lot.horodatage,
+      utilisateur: prenomUtilisateur(champMoi ? champMoi.value : '', document.title),
+      commercial: etat.commercial
+    });
+    // BOM UTF-8 pour qu'Excel lise correctement les accents.
+    var blob = new Blob([String.fromCharCode(0xFEFF) + csv], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = nomFichierCSV(ENV, lot.horodatage);
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
 
   // =========================================================================
@@ -655,6 +1257,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'maj_delais', label: 'MAJ délais commandes', icone: 'DL', categorie: 'saisie', onOpen: ouvrirPanneau });
     traiterHash();
-    console.log('[Foxyz-delais] pret v0.1 (' + ENV + ', lecture seule)');
+    console.log('[Foxyz-delais] pret v0.2 (' + ENV + ', ecriture SIMULEE)');
   });
 })();
