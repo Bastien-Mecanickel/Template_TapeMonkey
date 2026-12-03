@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Foxyz — MAJ délais commandes
 // @namespace    mecanickel
-// @version      0.2
+// @version      0.2.1
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-maj-delais.user.js
-// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. v0.2 : écriture SIMULÉE (rien n'est écrit dans Foxyz).
+// @description  Récap des lignes de commande en cours d'un commercial, triées par délai négocié, sur un horizon réglable ; saisie des nouveaux délais. v0.2.x : écriture SIMULÉE (rien n'est écrit dans Foxyz).
 // @author       Bastien BARBIER
 // @match        https://mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
 // @match        https://temp-mecanickel.gpao-foxyz.fr/ERP/Interfaces/*
@@ -14,7 +14,7 @@
 
 /*
  * ============================================================================
- *  v0.2 = AUCUNE ÉCRITURE DANS FOXYZ.
+ *  v0.2.x = AUCUNE ÉCRITURE DANS FOXYZ.
  *  L'écriture des délais est SIMULÉE : la fonction ecrireSimule() ne fait
  *  aucune requête, elle renvoie « OK » après une courte pause.
  *  Le script ne fait que deux GET (fonction lireGET, seule fonction réseau) :
@@ -35,6 +35,14 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  0.2.1 - 2026-12-03 - Sélection plus rapide (toujours SIMULÉE) :
+ *        - Maj+clic sur une case : coche (ou décoche) toute la plage depuis la
+ *          case cliquée juste avant, dans l'ordre affiché ;
+ *        - toute la cellule de la case est cliquable (plus besoin de viser la case) ;
+ *        - bouton « Terminé : tout désélectionner » dans la barre bleue, juste
+ *          après les actions, et raccourci clavier Échap ;
+ *        - ligne d'aide visible tant que rien n'est coché, pour rendre les
+ *          actions groupées (fixer, décaler, motif) repérables.
  *  0.2 - 2026-12-03 - Saisie et validation, écriture SIMULÉE :
  *        - colonne « Nouveau délai » (champ date) et colonne « Motif » (liste
  *          courte + « Autre… » en texte libre), ligne modifiée surlignée ;
@@ -536,6 +544,18 @@
     return /^\.\.\/Formulaires\/[a-z_]+\.php\?[a-z_]+=\d+$/.test(String(chemin || ''));
   }
 
+  /**
+   * Maj+clic sur une case : LC de la plage entre la case précédente (ancre) et
+   * la case cliquée (cible), bornes incluses, dans l'ordre affiché.
+   * Si l'ancre n'est plus affichée (filtre changé), on ne renvoie que la cible.
+   */
+  function plageSelection(lcsAffiches, ancre, cible) {
+    var i = lcsAffiches.indexOf(String(ancre)), j = lcsAffiches.indexOf(String(cible));
+    if (j < 0) { return []; }
+    if (i < 0) { return [String(cible)]; }
+    return lcsAffiches.slice(Math.min(i, j), Math.max(i, j) + 1);
+  }
+
   // ===== FIN LOGIQUE MAJ DELAIS
 
   // =========================================================================
@@ -637,6 +657,7 @@
     saisies: {},      // { LC: "aaaa-mm-jj" } : nouveaux délais saisis (gardés quand on filtre)
     motifs: {},       // { LC: { choix, texte } }
     selection: {},    // { LC: true }
+    ancreSel: null,   // LC de la dernière case cliquée (point de départ du Maj+clic)
     visibles: [],     // lignes affichées (après filtre)
     mode: 'saisie',   // 'saisie' | 'apercu' | 'execution' | 'rapport'
     lot: null         // { modifications, resultats, horodatage }
@@ -659,6 +680,10 @@
     '#foxyz_maj_delais tr.mjd-modif td{background:#FFF3E0;}',
     '#foxyz_maj_delais tr.mjd-erreur td{background:#FDECEA;}',
     '#foxyz_maj_delais tr.mjd-sel td:first-child{box-shadow:inset 3px 0 0 ' + COULEUR + ';}',
+    // Case de sélection : toute la cellule est cliquable (pas besoin de viser la case).
+    '#foxyz_maj_delais .mjd-case{padding:5px 16px;cursor:pointer;user-select:none;text-align:center;vertical-align:middle;}',
+    '#foxyz_maj_delais .mjd-case:hover{background:#E3F2FD;}',
+    '#foxyz_maj_delais .mjd-case input{width:16px !important;height:16px;cursor:pointer;margin:0;}',
     '#foxyz_maj_delais .mjd-gris{color:#888;font-size:11px;}',
     '#foxyz_maj_delais .mjd-msg{font-size:11px;margin-top:2px;}',
     '#foxyz_maj_delais .mjd-badge{display:inline-block;font-size:11px;border-radius:8px;padding:1px 6px;margin-left:4px;}',
@@ -698,7 +723,7 @@
     entete.innerHTML =
       '<b style="color:' + COULEUR + ';font-size:16px;">MAJ délais commandes</b>' +
       '<span data-r="env" title="Environnement Foxyz de cet onglet" style="background:' + couleurEnv + ';color:#fff;font-weight:bold;border-radius:4px;padding:2px 10px;letter-spacing:1px;">' + ENV + '</span>' +
-      (SIMULATION ? '<span title="v0.2 : aucune écriture dans Foxyz" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.2 — SIMULATION</span>' : '') +
+      (SIMULATION ? '<span title="v0.2.1 : aucune écriture dans Foxyz" style="background:#455A64;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;">v0.2.1 — SIMULATION</span>' : '') +
       '<label>Commercial <select data-r="commercial"></select></label>' +
       '<label>Horizon <select data-r="horizon">' +
         '<option value="fin_mois">Fin du mois</option>' +
@@ -722,6 +747,12 @@
     boite.appendChild(bandeau);
     var info = style(document.createElement('div'), 'display:none;padding:6px 14px;background:#FFF8E1;color:#6D4C00;border-bottom:1px solid #FFE082;white-space:pre-wrap;font-size:12px;');
     boite.appendChild(info);
+    // Aide (visible tant qu'aucune ligne n'est sélectionnée) : rend les actions groupées repérables.
+    var aideSel = style(document.createElement('div'), 'display:none;padding:5px 14px;background:#F5F9FF;color:#5C6B7A;border-bottom:1px solid #E3F2FD;font-size:12px;');
+    aideSel.textContent = 'Modifier plusieurs lignes d\'un coup : cochez-les (colonne de gauche ; Maj+clic coche toute une plage, ' +
+      'la case de l\'en-tête coche toutes les lignes affichées), puis fixez une date, décalez de N jours ouvrés ou mettez un motif en groupe. ' +
+      'Échap : tout désélectionner.';
+    boite.appendChild(aideSel);
     // Barre d'actions groupées (visible quand au moins une ligne est sélectionnée).
     var barreSel = style(document.createElement('div'), 'display:none;padding:6px 14px;background:#E3F2FD;border-bottom:1px solid #BBDEFB;');
     barreSel.className = 'mjd-barre';
@@ -731,9 +762,9 @@
       '<span>· Décaler de <input type="number" data-r="g_jours" value="5" step="1" style="width:60px !important;"> jours ouvrés <button class="mjd-btn" data-g="decaler">Appliquer</button></span>' +
       '<span>· Motif <select data-r="g_motif">' + optionsMotif('') + '</select> <input type="search" class="mjd-texte" data-r="g_motif_texte" placeholder="précisez" style="display:none;width:150px !important;"> <button class="mjd-btn" data-g="motif">Appliquer</button></span>' +
       '<span>· <button class="mjd-btn" data-g="effacer">Effacer les saisies</button></span>' +
+      '<span>· <button class="mjd-princ" data-g="aucun" title="Raccourci : touche Échap">Terminé : tout désélectionner (Échap)</button></span>' +
       '<span style="flex:1"></span>' +
       '<button class="mjd-btn" data-g="tout">Tout sélectionner (filtre)</button>' +
-      '<button class="mjd-btn" data-g="aucun">Désélectionner</button>' +
       '<span data-r="g_msg" style="flex-basis:100%;font-size:11px;color:#0D47A1;"></span>';
     boite.appendChild(barreSel);
     var corps = style(document.createElement('div'), 'flex:1;overflow:auto;');
@@ -744,7 +775,7 @@
 
     function q(nom) { return boite.querySelector('[data-r="' + nom + '"]'); }
     var r = {
-      fond: fond, corps: corps, bandeau: bandeau, info: info, barreSel: barreSel, pied: pied,
+      fond: fond, corps: corps, bandeau: bandeau, info: info, aideSel: aideSel, barreSel: barreSel, pied: pied,
       commercial: q('commercial'), horizon: q('horizon'), datelibre: q('datelibre'),
       retards: q('retards'), recherche: q('recherche'), compteurs: q('compteurs'), horodatage: q('horodatage'),
       nbsel: q('nbsel'), gDate: q('g_date'), gJours: q('g_jours'), gMotif: q('g_motif'), gMotifTexte: q('g_motif_texte'), gMsg: q('g_msg'),
@@ -781,7 +812,25 @@
     });
 
     // Tableau : liens, cases, saisies, motifs (délégation d'événements).
+    // Maj enfoncée au clic sur une case de ligne : retenu pour l'événement « change » qui suit.
+    var majDernierClic = false;
+    // Maj+clic : empêche le navigateur de surligner le texte entre les deux clics.
+    corps.addEventListener('mousedown', function (ev) {
+      if (ev.shiftKey && ev.target.closest('.mjd-case')) { ev.preventDefault(); }
+    });
     corps.addEventListener('click', function (ev) {
+      // Clic dans la cellule à côté de la case : on bascule la case comme si on l'avait cliquée.
+      var cellule = ev.target.closest('.mjd-case');
+      if (cellule && ev.target.tagName !== 'INPUT') {
+        var cb = cellule.querySelector('input[type=checkbox]');
+        if (cb) {
+          cb.checked = !cb.checked;
+          if (cb.getAttribute('data-k') === 'sel') { majDernierClic = ev.shiftKey; }
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return;
+      }
+      if (ev.target.getAttribute('data-k') === 'sel') { majDernierClic = ev.shiftKey; }
       var a = ev.target.closest('a[data-fiche]');
       if (!a) { return; }
       ev.preventDefault();
@@ -797,7 +846,20 @@
       if (!lc) { return; }
       var k = el.getAttribute('data-k');
       if (k === 'sel') {
-        if (el.checked) { etat.selection[lc] = true; } else { delete etat.selection[lc]; }
+        // Maj+clic : toute la plage depuis la case précédente prend l'état de la case cliquée.
+        var plage = majDernierClic && etat.ancreSel
+          ? plageSelection(etat.visibles.map(function (l) { return String(l.lc); }), etat.ancreSel, lc)
+          : [lc];
+        majDernierClic = false;
+        etat.ancreSel = lc;
+        plage.forEach(function (x) {
+          if (el.checked) { etat.selection[x] = true; } else { delete etat.selection[x]; }
+          var c = corps.querySelector('input[data-k="sel"][data-lc="' + x + '"]');
+          if (c) { c.checked = el.checked; }
+          majLigne(x);   // surlignage de la ligne sélectionnée
+        });
+        majCompteursSaisie();
+        return;
       } else if (k === 'delai') {
         if (el.value) { etat.saisies[lc] = el.value; } else { delete etat.saisies[lc]; }
       } else if (k === 'motif') {
@@ -819,6 +881,8 @@
         majCompteursSaisie();
       }
     });
+    // Touche Échap : tout désélectionner (en saisie seulement). Retiré à la fermeture du panneau.
+    document.addEventListener('keydown', toucheEchap);
     pied.addEventListener('click', function (ev) {
       var a = ev.target.closest('a[data-fiche]');
       if (a) {
@@ -839,13 +903,22 @@
     return r;
   }
 
+  /** Échap : tout désélectionner, si le panneau est ouvert, en saisie, avec une sélection. */
+  function toucheEchap(ev) {
+    if (ev.key !== 'Escape' || !refs || etat.mode !== 'saisie') { return; }
+    if (!Object.keys(etat.selection).length) { return; }
+    ev.preventDefault();
+    actionGroupee('aucun');
+  }
+
   function fermerPanneau() {
     if (!refs) { return; }
     if (etat.mode === 'execution') { return; } // ne jamais fermer pendant une écriture
     refs.fond.remove();
     refs = null;
+    document.removeEventListener('keydown', toucheEchap);
     etat.donnees = null;
-    etat.saisies = {}; etat.motifs = {}; etat.selection = {};
+    etat.saisies = {}; etat.motifs = {}; etat.selection = {}; etat.ancreSel = null;
     etat.mode = 'saisie'; etat.lot = null;
   }
 
@@ -938,7 +1011,7 @@
       e.avertissement ? '<div class="mjd-msg" style="color:#E65100;">⚠ ' + esc(e.avertissement) + '</div>' :
       e.identique ? '<div class="mjd-msg mjd-gris">identique : rien à faire</div>' : '';
     return '<tr data-lc="' + esc(l.lc) + '" class="' + classes + '">' +
-      '<td><input type="checkbox" data-lc="' + esc(l.lc) + '" data-k="sel"' + (etat.selection[l.lc] ? ' checked' : '') + '></td>' +
+      '<td class="mjd-case" title="Cliquer pour sélectionner (Maj+clic : toute une plage)"><input type="checkbox" data-lc="' + esc(l.lc) + '" data-k="sel"' + (etat.selection[l.lc] ? ' checked' : '') + '></td>' +
       '<td style="white-space:nowrap;">' + lienCde(l) + '</td>' +
       '<td>' + esc(l.lc) + '</td>' +
       '<td>' + esc(l.client) + '</td>' +
@@ -1007,7 +1080,7 @@
     var tous = etat.commercial === '*';
     var toutCoche = lignes.length && lignes.every(function (l) { return etat.selection[l.lc]; });
     var h = '<table style="border-collapse:collapse;width:100%;"><thead><tr>' +
-      '<th><input type="checkbox" data-r="toutcocher" title="Sélectionner les lignes affichées"' + (toutCoche ? ' checked' : '') + '></th>' +
+      '<th class="mjd-case"><input type="checkbox" data-r="toutcocher" title="Sélectionner les lignes affichées"' + (toutCoche ? ' checked' : '') + '></th>' +
       '<th>Cde</th><th>LC</th><th>Client</th><th>Réf. client</th><th>Article / désignation</th><th>Qté</th>' +
       (avecOF ? '<th>OF</th><th>Total HT</th>' : '') +
       '<th>Souhaitée</th><th>Planifiée</th><th>Négociée</th><th style="color:' + COULEUR + ';">Nouveau délai</th><th>Motif</th>' +
@@ -1027,6 +1100,7 @@
     if (!refs || !etat.donnees) { return; }
     var nbSel = Object.keys(etat.selection).length;
     refs.barreSel.style.display = nbSel && etat.mode === 'saisie' ? 'flex' : 'none';
+    refs.aideSel.style.display = !nbSel && etat.mode === 'saisie' ? '' : 'none';
     refs.nbsel.textContent = nbSel + ' ligne(s) sélectionnée(s)';
     var cb = refs.corps.querySelector('[data-r="toutcocher"]');
     if (cb) { cb.checked = etat.visibles.length > 0 && etat.visibles.every(function (l) { return etat.selection[l.lc]; }); }
@@ -1257,6 +1331,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'maj_delais', label: 'MAJ délais commandes', icone: 'DL', categorie: 'saisie', onOpen: ouvrirPanneau });
     traiterHash();
-    console.log('[Foxyz-delais] pret v0.2 (' + ENV + ', ecriture SIMULEE)');
+    console.log('[Foxyz-delais] pret v0.2.1 (' + ENV + ', ecriture SIMULEE)');
   });
 })();
