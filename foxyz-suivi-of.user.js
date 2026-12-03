@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.7
+// @version      1.3.8
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -38,6 +38,9 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.8 - 2026-12-03 - Fiches CF en cache lues avant v1.3.5 (« AF. n / LCONS. n : REF ») :
+ *          référence corrigée au chargement. Ex. OF 852 : la CF 434 clôturée couvre à
+ *          nouveau R8-110 et W638 (affichés « sans CF » à tort).
  *  1.3.7 - 2026-12-03 - Une ligne par OF : les sous-ensembles d'un OF à plusieurs lignes
  *          (ex. OF 852 : AXE TÊTE, FIXATION SUR TETE PKB) sont regroupés dans la ligne
  *          principale (repère 1 de la fiche OF avancement_of.php, lue en GET, en cache).
@@ -511,6 +514,37 @@
     return b ? propre(b.textContent) : '';
   }
 
+  /**
+   * Article d'une ligne de fiche CF : « AF. 349 : REF ( DÉSIG ) » ou, pour une CF
+   * issue d'une consultation, « AF. 349 / LCONS. 507 : REF ( DÉSIG ) ».
+   * Renvoie { article (sans préfixe), reference (majuscules, '' si non reconnue) }.
+   */
+  var PREFIXE_AF = /^AF\.\s*\d+(?:\s*\/\s*LCONS\.\s*\d+)?\s*:\s*/;
+  function articleCF(brut) {
+    var article = propre(brut);
+    var sansPrefixe = article.replace(PREFIXE_AF, '');
+    var mRef = PREFIXE_AF.test(article) ? (sansPrefixe.match(/^(.*?)\s*\(/) || [sansPrefixe, sansPrefixe]) : null;
+    return { article: sansPrefixe, reference: mRef ? majuscule(mRef[1]) : '' };
+  }
+
+  /**
+   * Fiches CF en cache lues avant v1.3.5 : le préfixe « AF. n / LCONS. n : » restait
+   * dans l'article et la référence était vide (ex. CF 434, clôturée, jamais relue).
+   * Corrige en place. Renvoie le nombre de lignes corrigées.
+   */
+  function normaliserFichesCF(fiches) {
+    var n = 0;
+    Object.keys(fiches || {}).forEach(function (id) {
+      ((fiches[id] || {}).lignes || []).forEach(function (lc) {
+        if (!lc.reference && PREFIXE_AF.test(lc.article || '')) {
+          var a = articleCF(lc.article);
+          lc.article = a.article; lc.reference = a.reference; n++;
+        }
+      });
+    });
+    return n;
+  }
+
   function parserFicheCF(doc, idCf) {
     var ent = propre((doc.querySelector('#id_entreprise') || {}).value);
     var mEnt = ent.match(/^\d+\s*:\s*(.*?)\s*(?:\((.*)\))?\s*$/) || ['', ent, ''];
@@ -519,19 +553,15 @@
     var n = 1;
     var champ;
     while ((champ = doc.querySelector('#id_ligne_commande_fournisseur_' + n))) {
-      var article = propre((doc.querySelector('#id_article_fournisseur_commande_fournisseur_' + n) || {}).value);
-      // « AF. 349 : REF ( DÉSIG ) » ou, issue d'une consultation, « AF. 349 / LCONS. 507 : REF ( DÉSIG ) ».
-      var PREFIXE_AF = /^AF\.\s*\d+(?:\s*\/\s*LCONS\.\s*\d+)?\s*:\s*/;
-      var sansPrefixe = article.replace(PREFIXE_AF, '');
-      var mRef = PREFIXE_AF.test(article) ? (sansPrefixe.match(/^(.*?)\s*\(/) || [sansPrefixe, sansPrefixe]) : null;
+      var art = articleCF((doc.querySelector('#id_article_fournisseur_commande_fournisseur_' + n) || {}).value);
       var textes = [];
       Array.prototype.forEach.call(doc.querySelectorAll('input[id^="affectation_' + n + '_"]'), function (i) {
         if (propre(i.value)) { textes.push(propre(i.value)); }
       });
       lignes.push({
         idLigne: champ.value,
-        article: sansPrefixe,
-        reference: mRef ? majuscule(mRef[1]) : '',
+        article: art.article,
+        reference: art.reference,
         ofs: aff[champ.value] || [],
         affectations: textes
       });
@@ -1445,6 +1475,7 @@
     // citées par la liste OF, anciennes (> 7 j), ou sans affectation alors que leur
     // commentaire cite une commande en cours (rattachement probablement imminent).
     var cacheCF = toutRelire ? {} : lireLocal(CLE_FICHES_CF, {});
+    normaliserFichesCF(cacheCF);
     var maintenant = Date.now();
     var commandesEnCours = {};
     lignesOF.forEach(function (l) { commandesEnCours[l.commande] = true; });
@@ -2414,6 +2445,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.7');
+    console.log('[Foxyz-suivi-of] pret v1.3.8');
   });
 })();
