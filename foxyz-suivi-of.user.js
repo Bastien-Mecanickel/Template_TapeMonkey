@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.5
+// @version      1.3.7
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -24,6 +24,7 @@
  *    - ../Formulaires/commande_fournisseur_reception.php?id_cf=N  (CF rattachées ou en cours : statut, délai)
  *    - ../Formulaires/commande_fournisseur_rapide.php?id_cf=N     (fiche CF : fournisseur, commentaire,
  *      affectation de chaque ligne, marqueur « Envoyé par mail » ; mise en cache dans le navigateur)
+ *    - ../Formulaires/avancement_of.php?id_of=N                   (OF à plusieurs lignes : ligne principale ; mise en cache)
  *    - ../Formulaires/consultation.php?id_consultation=N          (affectations, marqueur « Envoyé par mail » ; mise en cache)
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
  *  Aucun POST vers Foxyz, aucun formulaire modifié, aucun bouton d'action cliqué.
@@ -37,6 +38,14 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.7 - 2026-12-03 - Une ligne par OF : les sous-ensembles d'un OF à plusieurs lignes
+ *          (ex. OF 852 : AXE TÊTE, FIXATION SUR TETE PKB) sont regroupés dans la ligne
+ *          principale (repère 1 de la fiche OF avancement_of.php, lue en GET, en cache).
+ *          Besoins, CF et consultations remontés ; le sous-ensemble est indiqué sur le
+ *          besoin ; détail des sous-ensembles replié sous le repère.
+ *  1.3.6 - 2026-12-03 - Tous les besoins couverts (ou ignorés) : les alertes de consultation
+ *          (r4, r6 CONS) sont masquées, les consultations et les pistes repliées. Pistes
+ *          toujours repliées par défaut (« ▸ N piste(s) », clic pour déplier).
  *  1.3.5 - 2026-12-03 - OF à plusieurs lignes (ex. OF 852) : une CF ou une consultation affectée
  *          à une phase (LOP) va sur la ligne d'OF qui porte cette phase, plus sur toutes.
  *          Fiche CF issue d'une consultation (« AF. 349 / LCONS. 507 : REF ( … ) ») :
@@ -929,21 +938,91 @@
     });
     (ligne.consultations || []).forEach(function (c) {
       if (!c.enAttente || c.transformee || !c.cibles || c.cibles.envoi !== '') { return; }
-      ajouter(6, 'r6:CONS' + c.numero, 'rouge', 'CONS. ' + c.numero + (c.fournisseur ? ' (' + c.fournisseur + ')' : '') + ' jamais envoyée par mail');
+      ajouter(6, 'r6:CONS' + c.numero, 'rouge', 'CONS. ' + c.numero + (c.fournisseur ? ' (' + c.fournisseur + ')' : '') + ' jamais envoyée par mail', { siBesoin: true });
     });
 
     var cons = ligne.consultations || [];
     if (cons.length && !cons.some(function (c) { return c.transformee; })) {
       ajouter(4, 'r4:' + cons.map(function (c) { return c.numero; }).join(','), 'orange',
-        (cons.length > 1 ? 'Consultations ' : 'Consultation ') + cons.map(function (c) { return 'CONS. ' + c.numero; }).join(', ') + ' non transformée' + (cons.length > 1 ? 's' : '') + ' en CF');
+        (cons.length > 1 ? 'Consultations ' : 'Consultation ') + cons.map(function (c) { return 'CONS. ' + c.numero; }).join(', ') + ' non transformée' + (cons.length > 1 ? 's' : '') + ' en CF', { siBesoin: true });
     }
     return motifs;
+  }
+
+  /**
+   * Clé « ignorer » d'un besoin. Un besoin remonté d'un sous-ensemble garde la
+   * ligne d'OF d'origine (les réglages restent valables après regroupement).
+   */
+  function cleIgnoreBesoin(idLigne, b) {
+    return (b.idLigneOrigine || idLigne) + '|' + b.cle;
+  }
+
+  /** Fiche OF (avancement_of.php) : désignation du repère 1 = ligne principale de la gamme. */
+  function parserPrincipale(doc) {
+    var el = doc.querySelector('#info_designation_rep_1');
+    return el ? propre(el.textContent).replace(/^ART\.\s*\d+\s*\/\s*REP\.\s*\d+\s*:\s*/, '') : '';
+  }
+
+  /** OF ayant plusieurs lignes dans la liste : { of: idOf }. */
+  function ofsMultiLignes(lignesOF) {
+    var nb = {}, res = {};
+    lignesOF.forEach(function (l) { nb[l.of] = (nb[l.of] || 0) + 1; });
+    lignesOF.forEach(function (l) { if (nb[l.of] > 1) { res[l.of] = l.idOf; } });
+    return res;
+  }
+
+  /**
+   * Une ligne par OF (Bastien, 03/12) : pour réaliser la ligne principale, toutes
+   * les sous-gammes doivent être résolues. Les lignes de sous-ensembles sont
+   * fusionnées dans la ligne principale (repère = principales[of]) : besoins
+   * (marqués sousEnsemble / idLigneOrigine), CF citées, LOP. Si la principale
+   * n'est pas identifiée sans ambiguïté, l'OF reste en lignes séparées.
+   * Renvoie { lignes, nonTrouvees: [of] }.
+   */
+  function fusionnerSousEnsembles(lignesOF, principales) {
+    var parOF = {};
+    lignesOF.forEach(function (l) { (parOF[l.of] = parOF[l.of] || []).push(l); });
+    var res = [], nonTrouvees = [];
+    lignesOF.forEach(function (l) {
+      var groupe = parOF[l.of];
+      if (groupe.length < 2) { res.push(l); return; }
+      var rep = majuscule(principales[l.of] || '');
+      var princ = rep ? groupe.filter(function (x) { return majuscule(x.repere) === rep; }) : [];
+      if (princ.length !== 1) {
+        if (groupe[0] === l) { nonTrouvees.push(l.of); }
+        res.push(l);
+        return;
+      }
+      var p = princ[0];
+      if (l !== p) { return; }
+      var fus = {};
+      Object.keys(p).forEach(function (k) { fus[k] = p[k]; });
+      fus.besoins = p.besoins.slice();
+      fus.cfs = p.cfs.slice();
+      fus.lops = (p.lops || []).slice();
+      fus.sousEnsembles = [];
+      groupe.forEach(function (sl) {
+        if (sl === p) { return; }
+        fus.sousEnsembles.push({ idLigne: sl.idLigne, repere: sl.repere, quantite: sl.quantite, nbBesoins: sl.besoins.length });
+        sl.besoins.forEach(function (b) {
+          var nb = {};
+          Object.keys(b).forEach(function (k) { nb[k] = b[k]; });
+          nb.sousEnsemble = sl.repere;
+          nb.idLigneOrigine = sl.idLigne;
+          fus.besoins.push(nb);
+        });
+        sl.cfs.forEach(function (c) { fus.cfs.push(c); });
+        (sl.lops || []).forEach(function (n) { if (fus.lops.indexOf(n) === -1) { fus.lops.push(n); } });
+      });
+      res.push(fus);
+    });
+    return { lignes: res, nonTrouvees: nonTrouvees };
   }
 
   /** Un besoin est-il ignoré (sur cette ligne, ou l'article partout) ? */
   function besoinIgnore(idLigne, b, ignores) {
     var ign = ignores || {};
-    return !!(ign[idLigne + '|' + b.cle] || ign['*|' + b.cleArticle]);
+    return !!(ign[cleIgnoreBesoin(idLigne, b)] || ign['*|' + b.cleArticle]);
   }
 
   /**
@@ -968,8 +1047,16 @@
     var r = reglages || {};
     var regles = r.regles || {};
     var ign = r.ignores || {};
-    var res = { niveau: 'ok', niveauBrut: 'ok', actifs: [], ignores: [], desactives: [], besoinsIgnores: 0 };
+    var res = { niveau: 'ok', niveauBrut: 'ok', actifs: [], ignores: [], desactives: [], masques: [], besoinsIgnores: 0, besoinsOuverts: 0 };
+    // Besoins encore à couvrir (non couverts et non ignorés). S'il n'y en a plus, les
+    // motifs « siBesoin » (consultations) n'ont plus d'objet : masqués (v1.3.6).
     motifs.forEach(function (mo) {
+      if (mo.regle === 1 && mo.besoins) {
+        res.besoinsOuverts = mo.besoins.filter(function (b) { return !besoinIgnore(idLigne, b, ign); }).length;
+      }
+    });
+    motifs.forEach(function (mo) {
+      if (mo.siBesoin && !res.besoinsOuverts) { res.masques.push(mo); return; }
       if (regles[mo.regle] === false) { res.desactives.push(mo); return; }
       if (mo.regle === 1 && mo.besoins) {
         var restants = mo.besoins.filter(function (b) { return !besoinIgnore(idLigne, b, ign); });
@@ -1012,6 +1099,7 @@
         devis: t9 ? t9.devis : '',
         besoins: l.besoins,
         cfs: l.cfs,
+        sousEnsembles: l.sousEnsembles || [],
         dateClient: l.dateClient || (t9 && t9.dateClient) || null,
         commercial: t9 ? (t9.commercial || 'Sans commercial') : 'Commande introuvable',
         cfsAssociees: associerLignesCF(l.cfs, receptions, l.of)
@@ -1152,6 +1240,7 @@
   var CLE_REGLAGES = 'foxyz_suivi_of_reglages_v1';
   var CLE_CONSULT = 'foxyz_suivi_of_consultations_v1';
   var CLE_FICHES_CF = 'foxyz_suivi_of_fiches_cf_v1';
+  var CLE_PRINCIPALES = 'foxyz_suivi_of_principales_v1';
   var DUREE_CACHE_CF = 7 * 86400000;
 
   function lireLocal(cle, defaut) {
@@ -1316,6 +1405,33 @@
       avert.push('Familles d\'articles non lues (' + e.message + ') : frais de port reconnus au libellé seulement, filtre Familles limité.');
     }
     var lignesOF = parserListeOF(parser(r[0]));
+
+    // OF à plusieurs lignes : ligne principale (repère 1 de la fiche OF), en cache tant
+    // qu'elle correspond encore à une ligne de l'OF. Puis une ligne par OF.
+    var multi = ofsMultiLignes(lignesOF);
+    var cacheP = toutRelire ? {} : lireLocal(CLE_PRINCIPALES, {});
+    var principales = {};
+    progres('Lecture des OF à plusieurs lignes…');
+    await Promise.all(Object.keys(multi).map(function (of) {
+      var c = cacheP[of];
+      if (c && lignesOF.some(function (l) { return l.of === of && majuscule(l.repere) === majuscule(c.repere); })) {
+        principales[of] = c.repere;
+        return null;
+      }
+      return get('/Formulaires/avancement_of.php?id_of=' + multi[of]).then(function (html) {
+        var rep = parserPrincipale(parser(html));
+        if (rep) { cacheP[of] = { repere: rep, lu: Date.now() }; principales[of] = rep; }
+      }).catch(function (e) {
+        avert.push('OF ' + of + ' : ligne principale non lue (' + e.message + ') : lignes affichées séparément.');
+      });
+    }));
+    Object.keys(cacheP).forEach(function (of) { if (!multi[of]) { delete cacheP[of]; } });
+    ecrireLocal(CLE_PRINCIPALES, cacheP);
+    var fusion = fusionnerSousEnsembles(lignesOF, principales);
+    lignesOF = fusion.lignes;
+    if (fusion.nonTrouvees.length) {
+      avert.push('Ligne principale non identifiée pour l\'OF ' + fusion.nonTrouvees.join(', ') + ' : ses lignes restent séparées.');
+    }
     var parOF = indexerT9(parserTableau(parser(r[1]), CHAMPS_T9, 'Commandes clients (lignes)'));
     var docT15 = parser(r[2]);
     var tousCF = {}, ouvertes = {};
@@ -1476,6 +1592,9 @@
     '#foxyz_suivi_of .sof-cpt{color:#fff;border-radius:10px;padding:3px 9px;font-weight:bold;cursor:pointer;border:2px solid transparent;opacity:.9;}',
     '#foxyz_suivi_of .sof-cpt:hover{opacity:1;}',
     '#foxyz_suivi_of .sof-cpt.choisi{border-color:#222;opacity:1;box-shadow:0 0 0 2px #fff inset;}',
+    '#foxyz_suivi_of .sof-pistes summary{cursor:pointer;font-size:12px;color:#7E57C2;margin-top:4px;list-style:none;}' +
+    '#foxyz_suivi_of .sof-pistes[open] summary{margin-bottom:2px;}' +
+    '#foxyz_suivi_of .sof-pistes summary::-webkit-details-marker{display:none;}' +
     '#foxyz_suivi_of .sof-piste{font-size:12px;color:#555;background:#F3F0FF;border-left:3px solid #7E57C2;padding:3px 6px;margin-top:4px;}'
   ].join(NL);
 
@@ -1810,6 +1929,7 @@
 
   function texteRecherche(l) {
     return [l.client, l.contact, l.of, 'cde ' + l.commande, l.repere, l.commercial]
+      .concat((l.sousEnsembles || []).map(function (se) { return se.repere; }))
       .concat(l.besoins.map(function (b) { return b.libelle; }))
       .concat(l.cfsAssociees.map(function (c) { return 'cf ' + c.cf + ' ' + c.libelle + ' ' + (c.fournisseur || ''); }))
       .concat(l.consultations.map(function (c) { return 'cons ' + c.numero + ' cons. ' + c.numero + ' ' + c.fournisseur; }))
@@ -1982,17 +2102,19 @@
     var aCouvrir = r1 ? r1.besoins : [];
     return l.besoins.map(function (b, i) {
       var sansCF = aCouvrir.indexOf(b) !== -1;
-      var ignLigne = !!reglages.ignores[l.idLigne + '|' + b.cle];
+      var cleB = cleIgnoreBesoin(l.idLigne, b);
+      var ignLigne = !!reglages.ignores[cleB];
       var ignArt = !!reglages.ignores['*|' + b.cleArticle];
-      var txt = (b.qte ? '<b>' + esc(b.qte + ' ' + b.unite) + '</b> ' : '') + esc(b.libelle);
+      var txt = (b.qte ? '<b>' + esc(b.qte + ' ' + b.unite) + '</b> ' : '') + esc(b.libelle) +
+        (b.sousEnsemble ? ' <span style="font-size:11px;color:#777;white-space:nowrap;" title="Besoin du sous-ensemble">· ' + esc(b.sousEnsemble) + '</span>' : '');
       if (ignLigne || ignArt) {
         return '<div class="sof-item" style="color:#999;"><span style="text-decoration:line-through;">' + txt + '</span> <i style="font-size:11px;">' +
-          (ignArt ? 'article ignoré partout' : (reglages.ignores[l.idLigne + '|' + b.cle] === 'inutile' ? 'ignoré (inutile)' : 'ignoré (stock)')) + '</i>' +
-          '<span class="sof-mini" data-reactiver="' + esc(ignArt ? '*|' + b.cleArticle : l.idLigne + '|' + b.cle) + '">réactiver</span></div>';
+          (ignArt ? 'article ignoré partout' : (reglages.ignores[cleB] === 'inutile' ? 'ignoré (inutile)' : 'ignoré (stock)')) + '</i>' +
+          '<span class="sof-mini" data-reactiver="' + esc(ignArt ? '*|' + b.cleArticle : cleB) + '">réactiver</span></div>';
       }
       var actions = sansCF
-        ? '<span class="sof-mini" data-ignorer="' + esc(l.idLigne + '|' + b.cle) + '" data-raison="stock" title="Ne plus compter ce besoin pour cette ligne d\'OF : pris en stock">stock</span>' +
-          '<span class="sof-mini" data-ignorer="' + esc(l.idLigne + '|' + b.cle) + '" data-raison="inutile" title="Ne plus compter ce besoin pour cette ligne d\'OF : besoin devenu inutile (ex. pièce passée en sous-traitance)">inutile</span>'
+        ? '<span class="sof-mini" data-ignorer="' + esc(cleB) + '" data-raison="stock" title="Ne plus compter ce besoin pour cette ligne d\'OF : pris en stock">stock</span>' +
+          '<span class="sof-mini" data-ignorer="' + esc(cleB) + '" data-raison="inutile" title="Ne plus compter ce besoin pour cette ligne d\'OF : besoin devenu inutile (ex. pièce passée en sous-traitance)">inutile</span>'
         : '';
       var etatB = couv[i].length
         ? ' <span style="font-size:11px;color:#2E7D32;white-space:nowrap;">✓ CF ' + esc(couv[i].join(', ')) + '</span>'
@@ -2021,22 +2143,46 @@
       }
       return '<div class="sof-item">' + t + '</div></div>';
     }).join('');
-    (l.pistes || []).forEach(function (p) {
+    var pistes = besoinsOuverts(l) ? (l.pistes || []) : [];
+    if (pistes.length) {
+      h += '<details class="sof-pistes"><summary>▸ ' + pistes.length + ' piste' + (pistes.length > 1 ? 's' : '') + ' de CF non rattachée</summary>';
+    }
+    pistes.forEach(function (p) {
       h += '<div class="sof-piste" title="Piste indicative : CF non rattachée à un OF. À vérifier puis rattacher dans Foxyz si c\'est la bonne.">Piste : ' +
         lien('../Formulaires/commande_fournisseur_rapide.php?id_cf=' + p.cf, 'CF ' + p.cf) + ' non rattachée — ' + esc(p.raisons.join(' ; ')) + '</div>';
     });
+    if (pistes.length) { h += '</details>'; }
     return h;
+  }
+
+  /** La ligne a-t-elle encore des besoins à couvrir (non couverts, non ignorés) ? */
+  function besoinsOuverts(l) {
+    return !l.eff || l.eff.besoinsOuverts > 0;
+  }
+
+  function celluleSousEnsembles(l) {
+    var se = l.sousEnsembles || [];
+    if (!se.length) { return ''; }
+    return '<details class="sof-pistes"><summary>▸ ' + se.length + ' sous-ensemble' + (se.length > 1 ? 's' : '') + '</summary>' +
+      se.map(function (x) {
+        return '<div style="font-size:12px;color:#555;">' + esc(x.repere || 'sans repère') + ' <span style="color:#999;">' + esc(x.quantite) +
+          (x.nbBesoins ? ' · ' + x.nbBesoins + ' besoin' + (x.nbBesoins > 1 ? 's' : '') : '') + '</span></div>';
+      }).join('') + '</details>';
   }
 
   function celluleConsultations(l) {
     if (!l.consultations.length) { return '<span style="color:#999;">—</span>'; }
-    return l.consultations.map(function (c) {
+    var h = l.consultations.map(function (c) {
       var etatC = c.transformee
         ? '<span style="color:#2E7D32;">→ ' + c.cfs.map(function (n) { return 'CF ' + n; }).join(', ') + '</span>'
         : (c.enAttente ? '<span style="color:#EF6C00;">en attente de réponse</span>' : '<span style="color:#EF6C00;">non transformée en CF</span>');
       return '<div class="sof-item">' + lien('../Formulaires/consultation.php?id_consultation=' + c.numero, 'CONS. ' + c.numero) +
         (c.fournisseur ? ' <span style="color:#666;font-size:12px;">' + esc(c.fournisseur) + '</span>' : '') + '<div style="font-size:12px;">' + etatC + '</div></div>';
     }).join('');
+    if (besoinsOuverts(l)) { return h; }
+    // Tous les besoins couverts : consultations repliées (info seulement).
+    return '<details class="sof-pistes" style="color:#999;"><summary>▸ ' + l.consultations.length + ' consultation' + (l.consultations.length > 1 ? 's' : '') +
+      ' (besoins couverts)</summary>' + h + '</details>';
   }
 
   function ligneHTML(l) {
@@ -2048,7 +2194,7 @@
       '<td>' + esc(l.client) + '<div style="color:#999;font-size:11px;">' + esc(l.contact) + '</div></td>' +
       '<td style="white-space:nowrap;">' + (l.idCommande ? lien('../Formulaires/commande_rapide.php?id_commande=' + l.idCommande, 'Cde ' + l.commande) : esc('Cde ' + l.commande)) + '</td>' +
       '<td style="white-space:nowrap;">' + lien('../Formulaires/avancement_of.php?id_of=' + l.idOf, 'OF ' + l.of) + '</td>' +
-      '<td style="min-width:140px;">' + (l.repere ? esc(l.repere) : '<i style="color:#999;">sans repère</i>') + '<div style="color:#777;">' + esc(l.quantite) + '</div></td>' +
+      '<td style="min-width:140px;">' + (l.repere ? esc(l.repere) : '<i style="color:#999;">sans repère</i>') + '<div style="color:#777;">' + esc(l.quantite) + '</div>' + celluleSousEnsembles(l) + '</td>' +
       '<td style="min-width:240px;">' + celluleBesoins(l) + '</td>' +
       '<td style="min-width:240px;">' + celluleCF(l) + '</td>' +
       '<td style="min-width:150px;">' + celluleConsultations(l) + '</td>' +
@@ -2152,7 +2298,7 @@
         var l0 = g.lignes[0];
         var nb = {};
         g.lignes.forEach(function (l) { nb[l.eff.niveau] = (nb[l.eff.niveau] || 0) + 1; });
-        var nbPistes = g.lignes.reduce(function (s, l) { return s + (l.pistes || []).length; }, 0);
+        var nbPistes = g.lignes.reduce(function (s, l) { return s + (besoinsOuverts(l) ? (l.pistes || []).length : 0); }, 0);
         h += '<tr class="sof-grp" data-groupe="' + esc(cleG) + '"><td colspan="9" style="background:' + FONDS_NIVEAU[niv] + ';border-left:5px solid ' + COULEURS_NIVEAU[niv] + ';">' +
           '<span style="display:inline-block;width:16px;color:#555;">' + (ouvert ? '▼' : '▶') + '</span> ' +
           '<input type="checkbox" title="Sélectionner les lignes de cette commande pour l\'export" data-sel="' + esc(g.lignes.map(function (l) { return l.idLigne; }).join(',')) + '"' +
@@ -2268,6 +2414,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.5');
+    console.log('[Foxyz-suivi-of] pret v1.3.7');
   });
 })();
