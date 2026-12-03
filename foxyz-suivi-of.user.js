@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.8
+// @version      1.3.10
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -38,6 +38,13 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.10 - 2026-12-03 - Alertes de CF (retard, arrivée trop tardive, sans délai, jamais
+ *          envoyée) affichées sous la CF concernée : ⚠ + message court (« Attention : arrive
+ *          seulement 5 j. avant la livraison »), détail en info-bulle, « ignorer » sur place.
+ *          Elles ne sont plus listées dans la colonne Statut (qui garde la couleur).
+ *  1.3.9 - 2026-12-03 - Besoins couverts par une CF rayés. Alerte « CF prévue trop tard »
+ *          reformulée : « arrive le 08/12, seulement 5 j. ouvrés avant la date client du
+ *          15/12 (marge voulue : 10 j. ouvrés, soit au plus tard le 01/12) ».
  *  1.3.8 - 2026-12-03 - Fiches CF en cache lues avant v1.3.5 (« AF. n / LCONS. n : REF ») :
  *          référence corrigée au chargement. Ex. OF 852 : la CF 434 clôturée couvre à
  *          nouveau R8-110 et W638 (affichés « sans CF » à tort).
@@ -936,9 +943,12 @@
     if (!besoins.length && !cfs.length) { ajouter(5, 'r5', 'info', 'OF sans besoin'); }
 
     var limite = ligne.dateClient ? retirerJoursOuvres(ligne.dateClient, m) : null;
+    // Alertes de CF : affichées sous la CF (iCF = position dans cfsAssociees), texte court
+    // à l'écran, texte complet en info-bulle et à l'export (v1.3.10).
+    function surCF(c, court) { return { cf: c.cf, iCF: (ligne.cfsAssociees || []).indexOf(c), court: court }; }
     cfs.forEach(function (c) {
       if (c.erreur || c.inconnue) {
-        ajouter(2, 'r2:CF' + c.cf + ':illisible', 'orange', 'CF ' + c.cf + ' : fiche illisible, état inconnu (données incomplètes)');
+        ajouter(2, 'r2:CF' + c.cf + ':illisible', 'orange', 'CF ' + c.cf + ' : fiche illisible, état inconnu (données incomplètes)', surCF(c, 'Fiche illisible : état inconnu'));
         return;
       }
       var aJuger = c.ligne ? [c.ligne] : c.lignesCF;
@@ -947,11 +957,21 @@
         var d = l.delaiNegocie || l.delaiSouhaite;
         var ref = l.reference || c.libelle;
         var nom = 'CF ' + c.cf + ' (' + ref + ')';
-        if (!d) { ajouter(3, 'r3:CF' + c.cf + ':' + ref, 'orange', nom + ' : aucun délai renseigné'); return; }
+        if (!d) { ajouter(3, 'r3:CF' + c.cf + ':' + ref, 'orange', nom + ' : aucun délai renseigné', surCF(c, 'Attention : aucun délai renseigné')); return; }
         if (cleJour(d) < jour) {
-          ajouter(2, 'r2:CF' + c.cf + ':' + ref, 'rouge', nom + ' en retard : délai ' + formatDate(d) + ' dépassé');
+          ajouter(2, 'r2:CF' + c.cf + ':' + ref, 'rouge', nom + ' en retard : délai ' + formatDate(d) + ' dépassé', surCF(c, 'En retard : délai du ' + formatDate(d) + ' dépassé'));
         } else if (limite && cleJour(d) > cleJour(limite)) {
-          ajouter(3, 'r3:CF' + c.cf + ':' + ref, 'orange', nom + ' prévue le ' + formatDate(d) + ', après le ' + formatDate(limite) + ' (date client − ' + m + ' j. ouvrés)');
+          // Règle D3 : la CF doit arriver au plus tard « date client − marge » (jours ouvrés),
+          // pour laisser le temps de fabriquer et livrer après réception.
+          var avant = joursOuvresEntre(d, ligne.dateClient);
+          ajouter(3, 'r3:CF' + c.cf + ':' + ref, 'orange', nom + ' arrive le ' + formatDate(d) + ', ' +
+            (cleJour(d) >= cleJour(ligne.dateClient)
+              ? 'après la date client du ' + formatDate(ligne.dateClient)
+              : 'seulement ' + avant + ' j. ouvré' + (avant > 1 ? 's' : '') + ' avant la date client du ' + formatDate(ligne.dateClient)) +
+            ' (marge voulue : ' + m + ' j. ouvrés, soit au plus tard le ' + formatDate(limite) + ')',
+            surCF(c, cleJour(d) >= cleJour(ligne.dateClient)
+              ? 'Attention : la CF arrive après la date de livraison'
+              : 'Attention : la CF arrive seulement ' + avant + ' jour' + (avant > 1 ? 's' : '') + ' avant la date de livraison'));
         }
       });
     });
@@ -964,7 +984,7 @@
       var lignesCF = c.ligne ? [c.ligne] : (c.lignesCF || []);
       if (!lignesCF.some(function (l) { return !l.cloturee; })) { return; }
       vues[c.cf] = true;
-      ajouter(6, 'r6:CF' + c.cf, 'rouge', 'CF ' + c.cf + (c.fournisseur ? ' (' + c.fournisseur + ')' : '') + ' jamais envoyée par mail');
+      ajouter(6, 'r6:CF' + c.cf, 'rouge', 'CF ' + c.cf + (c.fournisseur ? ' (' + c.fournisseur + ')' : '') + ' jamais envoyée par mail', surCF(c, 'Attention : jamais envoyée par mail'));
     });
     (ligne.consultations || []).forEach(function (c) {
       if (!c.enAttente || c.transformee || !c.cibles || c.cibles.envoi !== '') { return; }
@@ -2115,11 +2135,17 @@
       pastille(e.niveau, 16) + '<b style="font-size:14px;color:' + COULEURS_NIVEAU[e.niveau] + ';">' + LIBELLES_NIVEAU[e.niveau] + precision + '</b></div>';
     var coul = function (m) { return e.niveau !== e.niveauBrut ? COULEURS_NIVEAU[e.niveau] : COULEURS_NIVEAU[m.niveau]; };
     e.actifs.forEach(function (m) {
+      if (m.cf) { return; }   // alerte de CF : affichée sous la CF (colonne CF rattachées)
       // Règle 1 : on ignore besoin par besoin (dans la colonne Besoins), pas la ligne entière.
       var action = m.regle === 1 ? '' : '<span class="sof-mini" data-ignorer="' + esc(l.idLigne + '|' + m.cle) + '" title="Ne plus signaler cette alerte pour cette ligne">ignorer</span>';
       h += '<div class="sof-item" style="font-size:12px;color:' + coul(m) + ';">' + esc(m.texte) + action + '</div>';
     });
+    var nbCF = e.actifs.filter(function (m) { return m.cf; }).length;
+    if (nbCF) {
+      h += '<div class="sof-item" style="font-size:12px;color:' + COULEURS_NIVEAU[e.niveau] + ';">⚠ ' + nbCF + ' alerte' + (nbCF > 1 ? 's' : '') + ' sur les CF (voir colonne CF)</div>';
+    }
     e.ignores.forEach(function (m) {
+      if (m.cf) { return; }
       h += '<div class="sof-item" style="font-size:11px;color:#999;"><span style="text-decoration:line-through;">' + esc(m.texte) + '</span>' +
         (m.parBesoin ? '' : '<span class="sof-mini" data-reactiver="' + esc(l.idLigne + '|' + m.cle) + '">réactiver</span>') + '</div>';
     });
@@ -2153,16 +2179,36 @@
       var envB = (envois[l.idLigne] || {})['todoist|' + b.cle];
       var todo = '<span class="sof-mini" data-export="todoist-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Todoist pour ce besoin seulement">+ Todoist</span>' +
         (envB ? ' <span style="font-size:11px;color:#777;" title="Tâche Todoist créée">☑ ' + formatDate(new Date(envB)) + '</span>' : '');
+      // Besoin couvert par une CF : rayé, il est réglé côté achats (v1.3.9).
+      if (couv[i].length) { txt = '<span style="text-decoration:line-through;color:#888;">' + txt + '</span>'; }
       return '<div class="sof-item">' + txt + etatB + actions + todo + '</div>';
     }).join('');
+  }
+
+  /** Alertes d'un élément de CF (actives : ⚠ + court, info-bulle ; ignorées : rayées). */
+  function alertesSousCF(l, i) {
+    var e = l.eff || { actifs: [], ignores: [] };
+    var couleurNiv = function (m) { return e.niveau !== e.niveauBrut ? COULEURS_NIVEAU[e.niveau] : COULEURS_NIVEAU[m.niveau]; };
+    var h = '';
+    e.actifs.filter(function (m) { return m.cf && m.iCF === i; }).forEach(function (m) {
+      h += '<div style="font-size:12px;font-weight:bold;color:' + couleurNiv(m) + ';cursor:help;" title="' + esc(m.texte) + '">⚠ ' + esc(m.court) +
+        '<span class="sof-mini" style="font-weight:normal;" data-ignorer="' + esc(l.idLigne + '|' + m.cle) + '" title="Ne plus signaler cette alerte pour cette ligne">ignorer</span></div>';
+    });
+    e.ignores.filter(function (m) { return m.cf && m.iCF === i; }).forEach(function (m) {
+      h += '<div style="font-size:11px;color:#999;" title="' + esc(m.texte) + '"><span style="text-decoration:line-through;">' + esc(m.court) + '</span>' +
+        '<span class="sof-mini" data-reactiver="' + esc(l.idLigne + '|' + m.cle) + '">réactiver</span></div>';
+    });
+    return h;
   }
 
   function celluleCF(l) {
     var h = '';
     if (!l.cfsAssociees.length) { h = '<span style="color:#999;">—</span>'; }
-    h += l.cfsAssociees.map(function (c) {
-      var t = lien('../Formulaires/commande_fournisseur_reception.php?id_cf=' + c.cf, 'CF ' + c.cf) + ' ' + esc(c.libelle);
-      if (c.erreur || c.inconnue) { return '<div class="sof-item">' + t + ' <i style="color:#B71C1C;">(données incomplètes)</i></div>'; }
+    h += l.cfsAssociees.map(function (c, i) {
+      var alertes = alertesSousCF(l, i);
+      var t = (alertes ? '<span style="color:#EF6C00;" title="Alerte sur cette CF">⚠</span> ' : '') +
+        lien('../Formulaires/commande_fournisseur_reception.php?id_cf=' + c.cf, 'CF ' + c.cf) + ' ' + esc(c.libelle);
+      if (c.erreur || c.inconnue) { return '<div class="sof-item">' + t + ' <i style="color:#B71C1C;">(données incomplètes)</i>' + alertes + '</div>'; }
       t += c.fournisseur ? '<div style="color:#666;font-size:12px;">' + esc(c.fournisseur) : '<div style="font-size:12px;">';
       var lg = c.ligne;
       if (lg) {
@@ -2172,7 +2218,7 @@
       } else {
         t += ' · <i>ligne de CF non identifiée</i>';
       }
-      return '<div class="sof-item">' + t + '</div></div>';
+      return '<div class="sof-item"' + (alertes ? ' style="background:#FFF8E1;border-left:3px solid #EF6C00;padding-left:4px;"' : '') + '>' + t + '</div>' + alertes + '</div>';
     }).join('');
     var pistes = besoinsOuverts(l) ? (l.pistes || []) : [];
     if (pistes.length) {
@@ -2445,6 +2491,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.8');
+    console.log('[Foxyz-suivi-of] pret v1.3.10');
   });
 })();
