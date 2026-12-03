@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.10
+// @version      1.3.12
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -38,6 +38,12 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.12 - 2026-12-03 - Alerte de CF : plus de texte sous la CF, message au survol du ⚠
+ *          seulement. Texte « Attention : La commande arrive le 11/12 soit 0 jours avant la
+ *          date de livraison. » (marge non rappelée).
+ *  1.3.11 - 2026-12-03 - N° de commande lu quelle que soit la casse (la liste OF affiche
+ *          désormais « CDE. 375 » au lieu de « Cde. 375 ») : toutes les lignes tombaient
+ *          dans un seul groupe « Cde — ». Repli sur T9, avertissement si introuvable.
  *  1.3.10 - 2026-12-03 - Alertes de CF (retard, arrivée trop tardive, sans délai, jamais
  *          envoyée) affichées sous la CF concernée : ⚠ + message court (« Attention : arrive
  *          seulement 5 j. avant la livraison »), détail en info-bulle, « ignorer » sur place.
@@ -386,7 +392,7 @@
         idOf: attrOnclick(c[idx.of], /id_of=(\d+)/) || of,
         dateClient: lireDate(c[idx.delai].textContent),
         prio: (propre(c[idx.delai].textContent).match(/Prio\.\s*:\s*(\d+)/) || ['', ''])[1],
-        commande: (propre(aff[0] || '').match(/Cde\.\s*(\d+)/) || ['', ''])[1],
+        commande: (propre(aff[0] || '').match(/\bCde\.\s*(\d+)/i) || ['', ''])[1],
         idCommande: attrOnclick(c[idx.affectation], /id_commande=(\d+)/),
         client: aff[1] || '',
         contact: aff[2] || '',
@@ -963,15 +969,12 @@
         } else if (limite && cleJour(d) > cleJour(limite)) {
           // Règle D3 : la CF doit arriver au plus tard « date client − marge » (jours ouvrés),
           // pour laisser le temps de fabriquer et livrer après réception.
-          var avant = joursOuvresEntre(d, ligne.dateClient);
-          ajouter(3, 'r3:CF' + c.cf + ':' + ref, 'orange', nom + ' arrive le ' + formatDate(d) + ', ' +
-            (cleJour(d) >= cleJour(ligne.dateClient)
-              ? 'après la date client du ' + formatDate(ligne.dateClient)
-              : 'seulement ' + avant + ' j. ouvré' + (avant > 1 ? 's' : '') + ' avant la date client du ' + formatDate(ligne.dateClient)) +
-            ' (marge voulue : ' + m + ' j. ouvrés, soit au plus tard le ' + formatDate(limite) + ')',
-            surCF(c, cleJour(d) >= cleJour(ligne.dateClient)
-              ? 'Attention : la CF arrive après la date de livraison'
-              : 'Attention : la CF arrive seulement ' + avant + ' jour' + (avant > 1 ? 's' : '') + ' avant la date de livraison'));
+          // Jours ouvrés entre l'arrivée de la CF et la date client (Bastien : pas de rappel de la marge).
+          var ecart = joursOuvresEntre(d, ligne.dateClient);
+          var phrase = 'la commande arrive le ' + formatDate(d).slice(0, 5) + ' soit ' + Math.abs(ecart) + ' jour' + (Math.abs(ecart) > 1 ? 's' : '') +
+            (ecart < 0 ? ' après' : ' avant') + ' la date de livraison.';
+          ajouter(3, 'r3:CF' + c.cf + ':' + ref, 'orange', nom + ' : ' + phrase,
+            surCF(c, 'Attention : L' + phrase.slice(1)));
         }
       });
     });
@@ -1142,7 +1145,7 @@
     var lignes = lignesOF.map(function (l) {
       var t9 = parOF[l.of] || null;
       return {
-        idLigne: l.idLigne, of: l.of, idOf: l.idOf, commande: l.commande, idCommande: l.idCommande,
+        idLigne: l.idLigne, of: l.of, idOf: l.idOf, commande: l.commande || (t9 && t9.commande) || '', idCommande: l.idCommande,
         client: l.client, contact: l.contact, quantite: l.quantite, prio: l.prio,
         repere: l.repere || (t9 && t9.refLigne) || '',
         refLigne: t9 ? t9.refLigne : '',
@@ -1455,6 +1458,10 @@
       avert.push('Familles d\'articles non lues (' + e.message + ') : frais de port reconnus au libellé seulement, filtre Familles limité.');
     }
     var lignesOF = parserListeOF(parser(r[0]));
+    var sansCde = lignesOF.filter(function (l) { return !l.commande; }).length;
+    if (sansCde) {
+      avert.push(sansCde + ' ligne(s) d\'OF sans n° de commande lisible dans la liste Foxyz (présentation changée ?) : n° repris du tableau des commandes quand il existe.');
+    }
 
     // OF à plusieurs lignes : ligne principale (repère 1 de la fiche OF), en cache tant
     // qu'elle correspond encore à une ligne de l'OF. Puis une ligne par OF.
@@ -1815,13 +1822,13 @@
       }
       var ig = ev.target.closest('[data-ignorer]');
       if (ig) {
-        reglages.ignores[ig.getAttribute('data-ignorer')] = ig.getAttribute('data-raison') || true;
+        ig.getAttribute('data-ignorer').split('§').forEach(function (k) { reglages.ignores[k] = ig.getAttribute('data-raison') || true; });
         sauverReglages(); rendre(); rendreReglages();
         return;
       }
       var re = ev.target.closest('[data-reactiver]');
       if (re) {
-        delete reglages.ignores[re.getAttribute('data-reactiver')];
+        re.getAttribute('data-reactiver').split('§').forEach(function (k) { delete reglages.ignores[k]; });
         sauverReglages(); rendre(); rendreReglages();
         return;
       }
@@ -2186,29 +2193,37 @@
   }
 
   /** Alertes d'un élément de CF (actives : ⚠ + court, info-bulle ; ignorées : rayées). */
+  /**
+   * Alertes d'un élément de CF (v1.3.12) : rien d'écrit sous la CF. Un ⚠ coloré
+   * porte le message en info-bulle ; « ignorer » / « réactiver » discrets à côté.
+   * Renvoie { actif: bool, icone: html, actions: html }.
+   */
   function alertesSousCF(l, i) {
     var e = l.eff || { actifs: [], ignores: [] };
-    var couleurNiv = function (m) { return e.niveau !== e.niveauBrut ? COULEURS_NIVEAU[e.niveau] : COULEURS_NIVEAU[m.niveau]; };
-    var h = '';
-    e.actifs.filter(function (m) { return m.cf && m.iCF === i; }).forEach(function (m) {
-      h += '<div style="font-size:12px;font-weight:bold;color:' + couleurNiv(m) + ';cursor:help;" title="' + esc(m.texte) + '">⚠ ' + esc(m.court) +
-        '<span class="sof-mini" style="font-weight:normal;" data-ignorer="' + esc(l.idLigne + '|' + m.cle) + '" title="Ne plus signaler cette alerte pour cette ligne">ignorer</span></div>';
-    });
-    e.ignores.filter(function (m) { return m.cf && m.iCF === i; }).forEach(function (m) {
-      h += '<div style="font-size:11px;color:#999;" title="' + esc(m.texte) + '"><span style="text-decoration:line-through;">' + esc(m.court) + '</span>' +
-        '<span class="sof-mini" data-reactiver="' + esc(l.idLigne + '|' + m.cle) + '">réactiver</span></div>';
-    });
-    return h;
+    var actifs = e.actifs.filter(function (m) { return m.cf && m.iCF === i; });
+    var ignores = e.ignores.filter(function (m) { return m.cf && m.iCF === i; });
+    var cles = function (t) { return t.map(function (m) { return l.idLigne + '|' + m.cle; }).join('§'); };
+    var res = { actif: !!actifs.length, icone: '', actions: '' };
+    if (actifs.length) {
+      var pireM = actifs.reduce(function (a, m) { return RANG[m.niveau] > RANG[a.niveau] ? m : a; });
+      var coul = e.niveau !== e.niveauBrut ? COULEURS_NIVEAU[e.niveau] : COULEURS_NIVEAU[pireM.niveau];
+      res.icone = '<span style="color:' + coul + ';cursor:help;font-size:15px;" title="' + esc(actifs.map(function (m) { return m.court; }).join(SAUT)) + '">⚠</span> ';
+      res.actions += '<span class="sof-mini" data-ignorer="' + esc(cles(actifs)) + '" title="Ne plus signaler cette alerte pour cette ligne">ignorer</span>';
+    }
+    if (ignores.length) {
+      res.actions += '<span class="sof-mini" data-reactiver="' + esc(cles(ignores)) + '" title="Alerte ignorée : ' + esc(ignores.map(function (m) { return m.court; }).join(' / ')) + '">réactiver l\'alerte</span>';
+    }
+    return res;
   }
 
   function celluleCF(l) {
     var h = '';
     if (!l.cfsAssociees.length) { h = '<span style="color:#999;">—</span>'; }
     h += l.cfsAssociees.map(function (c, i) {
-      var alertes = alertesSousCF(l, i);
-      var t = (alertes ? '<span style="color:#EF6C00;" title="Alerte sur cette CF">⚠</span> ' : '') +
+      var al = alertesSousCF(l, i);
+      var t = al.icone +
         lien('../Formulaires/commande_fournisseur_reception.php?id_cf=' + c.cf, 'CF ' + c.cf) + ' ' + esc(c.libelle);
-      if (c.erreur || c.inconnue) { return '<div class="sof-item">' + t + ' <i style="color:#B71C1C;">(données incomplètes)</i>' + alertes + '</div>'; }
+      if (c.erreur || c.inconnue) { return '<div class="sof-item">' + t + ' <i style="color:#B71C1C;">(données incomplètes)</i>' + al.actions + '</div>'; }
       t += c.fournisseur ? '<div style="color:#666;font-size:12px;">' + esc(c.fournisseur) : '<div style="font-size:12px;">';
       var lg = c.ligne;
       if (lg) {
@@ -2218,7 +2233,7 @@
       } else {
         t += ' · <i>ligne de CF non identifiée</i>';
       }
-      return '<div class="sof-item"' + (alertes ? ' style="background:#FFF8E1;border-left:3px solid #EF6C00;padding-left:4px;"' : '') + '>' + t + '</div>' + alertes + '</div>';
+      return '<div class="sof-item"' + (al.actif ? ' style="background:#FFF8E1;border-left:3px solid #EF6C00;padding-left:4px;"' : '') + '>' + t + al.actions + '</div></div>';
     }).join('');
     var pistes = besoinsOuverts(l) ? (l.pistes || []) : [];
     if (pistes.length) {
@@ -2491,6 +2506,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.10');
+    console.log('[Foxyz-suivi-of] pret v1.3.12');
   });
 })();
