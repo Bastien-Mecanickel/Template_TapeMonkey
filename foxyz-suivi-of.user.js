@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.16
+// @version      1.3.17
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -24,7 +24,7 @@
  *    - ../Formulaires/commande_fournisseur_reception.php?id_cf=N  (CF rattachées ou en cours : statut, délai)
  *    - ../Formulaires/commande_fournisseur_rapide.php?id_cf=N     (fiche CF : fournisseur, commentaire,
  *      affectation de chaque ligne, marqueur « Envoyé par mail » ; mise en cache dans le navigateur)
- *    - ../Formulaires/avancement_of.php?id_of=N                   (OF à plusieurs lignes : ligne principale ; mise en cache)
+ *    - ../Formulaires/revue_lancement_of.php?id_of=N              (OF à plusieurs lignes : n° des OP, gammes en cascade ; mise en cache)
  *    - ../Formulaires/consultation.php?id_consultation=N          (affectations, marqueur « Envoyé par mail » ; mise en cache)
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
  *  Aucun POST vers Foxyz, aucun formulaire modifié, aucun bouton d'action cliqué.
@@ -38,6 +38,12 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.3.17 - 2026-12-04 - Lignes de CF annulées (bloc « Ligne annulée » de la fiche CF, ex. CF 454
+ *          LCF 1112) ignorées : ni CF non rattachée, ni rattachement. Fiches en cache relues une fois.
+ *          Regroupement des lignes d'un OF limité aux gammes EN CASCADE : une ligne dont toutes
+ *          les OP sont numérotées « 010.010 », « 010.020 »… (revue_lancement_of.php) est une
+ *          sous-gamme de la ligne qui porte l'OP « 010 ». Gammes parallèles (ex. OF 844 ETUDE +
+ *          CUEILLEUR) : lignes séparées. Remplace la règle « repère 1 » (v1.3.7).
  *  1.3.16 - 2026-12-03 - Onglet CF non rattachées : bouton « stock » par ligne de CF (CF passée
  *          pour du stock). Ligne masquée de l'onglet et du compteur, ses pistes disparaissent
  *          des OF ; « afficher les N lignes pour stock » permet de les revoir et réactiver.
@@ -580,8 +586,11 @@
       Array.prototype.forEach.call(doc.querySelectorAll('input[id^="affectation_' + n + '_"]'), function (i) {
         if (propre(i.value)) { textes.push(propre(i.value)); }
       });
+      // Ligne annulée (v1.3.17) : bloc .ligne_devis bord_rouge avec « Ligne annulée ».
+      var blocLigne = champ.closest ? champ.closest('.ligne_devis') : null;
       lignes.push({
         idLigne: champ.value,
+        annulee: !!blocLigne && /Ligne\s+annul/i.test(blocLigne.textContent),
         article: art.article,
         reference: art.reference,
         ofs: aff[champ.value] || [],
@@ -691,7 +700,7 @@
       var f = fichesCF[idCf];
       if (!f || f.erreur || !f.lignes) { return; }
       f.lignes.forEach(function (lc) {
-        if (estFraisDePort(lc.reference, lc.article, types)) { return; }
+        if (lc.annulee || estFraisDePort(lc.reference, lc.article, types)) { return; }
         lc.ofs.forEach(function (of) {
           var cands = parOF[of];
           if (!cands) { return; }
@@ -722,7 +731,7 @@
       if (!receptions[idCf]) {
         receptions[idCf] = {
           idCf: idCf, fournisseur: f.fournisseur, substitut: true,
-          lignes: f.lignes.map(function (lc) {
+          lignes: f.lignes.filter(function (lc) { return !lc.annulee; }).map(function (lc) {
             return { idLigne: lc.idLigne, article: lc.article, reference: lc.reference || refArticle(lc.article), delaiSouhaite: null, delaiNegocie: null, statut: 'CF clôturée', cloturee: true };
           })
         };
@@ -831,7 +840,7 @@
       var rec = receptions[idCf];
       var nombres = (f.commentaire.match(/\b\d{2,5}\b/g) || []);
       f.lignes.forEach(function (lc, i) {
-        if (estFraisDePort(lc.reference, lc.article, types)) { return; }
+        if (lc.annulee || estFraisDePort(lc.reference, lc.article, types)) { return; }
         var motif = '';
         if (!lc.ofs.length && !cfInterne(f, lc)) { motif = 'Aucune affectation'; }
         if (!motif) { return; }
@@ -1019,10 +1028,37 @@
     return (b.idLigneOrigine || idLigne) + '|' + b.cle;
   }
 
-  /** Fiche OF (avancement_of.php) : désignation du repère 1 = ligne principale de la gamme. */
-  function parserPrincipale(doc) {
-    var el = doc.querySelector('#info_designation_rep_1');
-    return el ? propre(el.textContent).replace(/^ART\.\s*\d+\s*\/\s*REP\.\s*\d+\s*:\s*/, '') : '';
+  /**
+   * Revue de lancement d'un OF (revue_lancement_of.php, GET) : numéro de chaque OP
+   * par LOP. Élément id="lolo_<LOP>" de texte « OP. 010.020 : FRAISAGE… ».
+   * Une sous-gamme appelée par l'OP 010 d'une gamme a ses OP numérotées 010.010,
+   * 010.020… (cascade possible : 060.010.010). Renvoie { lop: '010.020' }.
+   */
+  function parserNumerosOP(doc) {
+    var res = {};
+    Array.prototype.forEach.call(doc.querySelectorAll('[id^="lolo_"]'), function (e) {
+      var m = propre(e.textContent).match(/^OP\.\s*(\d+(?:\.\d+)*)/);
+      if (m) { res[e.id.replace('lolo_', '')] = m[1]; }
+    });
+    return res;
+  }
+
+  /**
+   * Gamme parente d'une ligne d'OF (v1.3.17). La ligne est une sous-gamme si TOUTES
+   * ses OP connues sont numérotées « P.xxx » avec le même P ; sa parente est l'unique
+   * autre ligne de l'OF qui porte l'OP « P ». Renvoie { sous, parent } (parent null
+   * si la ligne n'est pas une sous-gamme ou si la parente est introuvable / ambiguë).
+   */
+  function parentCascade(l, groupe, numeros) {
+    var lops = l.lops || [];
+    if (!lops.length || lops.some(function (n) { return !numeros[n]; })) { return { sous: false, parent: null }; }
+    var prefixes = lops.map(function (n) { return numeros[n].indexOf('.') === -1 ? '' : numeros[n].replace(/\.\d+$/, ''); });
+    var p = prefixes[0];
+    if (!p || prefixes.some(function (x) { return x !== p; })) { return { sous: false, parent: null }; }
+    var parents = groupe.filter(function (x) {
+      return x !== l && (x.lops || []).some(function (n) { return numeros[n] === p; });
+    });
+    return { sous: true, parent: parents.length === 1 ? parents[0] : null };
   }
 
   /** OF ayant plusieurs lignes dans la liste : { of: idOf }. */
@@ -1034,37 +1070,48 @@
   }
 
   /**
-   * Une ligne par OF (Bastien, 03/12) : pour réaliser la ligne principale, toutes
-   * les sous-gammes doivent être résolues. Les lignes de sous-ensembles sont
-   * fusionnées dans la ligne principale (repère = principales[of]) : besoins
-   * (marqués sousEnsemble / idLigneOrigine), CF citées, LOP. Si la principale
-   * n'est pas identifiée sans ambiguïté, l'OF reste en lignes séparées.
-   * Renvoie { lignes, nonTrouvees: [of] }.
+   * Gammes en cascade (Bastien, 03-04/12) : pour réaliser la gamme principale, ses
+   * sous-gammes doivent être résolues. Chaque sous-gamme (parentCascade, numéros
+   * d'OP de numerosParOF[of] = { lop: '010.010' }) est fusionnée dans sa gamme
+   * racine : besoins (marqués sousEnsemble / idLigneOrigine), CF citées, LOP.
+   * Gammes parallèles (aucune OP « P.xxx », ex. OF 844 ETUDE + CUEILLEUR) : lignes
+   * séparées. Renvoie { lignes, nonTrouvees: [of] } (sous-gamme sans parente sûre).
    */
-  function fusionnerSousEnsembles(lignesOF, principales) {
+  function fusionnerSousEnsembles(lignesOF, numerosParOF) {
     var parOF = {};
     lignesOF.forEach(function (l) { (parOF[l.of] = parOF[l.of] || []).push(l); });
-    var res = [], nonTrouvees = [];
+    var parent = {}, nonTrouvees = [];
+    Object.keys(parOF).forEach(function (of) {
+      var groupe = parOF[of];
+      if (groupe.length < 2) { return; }
+      groupe.forEach(function (l) {
+        var r = parentCascade(l, groupe, (numerosParOF || {})[of] || {});
+        if (r.parent) { parent[l.idLigne] = r.parent; }
+        else if (r.sous && nonTrouvees.indexOf(of) === -1) { nonTrouvees.push(of); }
+      });
+    });
+    function racine(l) {
+      for (var k = 0; k < 20 && parent[l.idLigne]; k++) { l = parent[l.idLigne]; }
+      return l;
+    }
+    var enfants = {};
     lignesOF.forEach(function (l) {
-      var groupe = parOF[l.of];
-      if (groupe.length < 2) { res.push(l); return; }
-      var rep = majuscule(principales[l.of] || '');
-      var princ = rep ? groupe.filter(function (x) { return majuscule(x.repere) === rep; }) : [];
-      if (princ.length !== 1) {
-        if (groupe[0] === l) { nonTrouvees.push(l.of); }
-        res.push(l);
-        return;
-      }
-      var p = princ[0];
-      if (l !== p) { return; }
+      var r = racine(l);
+      if (r !== l) { (enfants[r.idLigne] = enfants[r.idLigne] || []).push(l); }
+    });
+    var res = [];
+    lignesOF.forEach(function (l) {
+      if (racine(l) !== l) { return; }
+      var subs = enfants[l.idLigne];
+      if (!subs) { res.push(l); return; }
+      var p = l;
       var fus = {};
       Object.keys(p).forEach(function (k) { fus[k] = p[k]; });
       fus.besoins = p.besoins.slice();
       fus.cfs = p.cfs.slice();
       fus.lops = (p.lops || []).slice();
       fus.sousEnsembles = [];
-      groupe.forEach(function (sl) {
-        if (sl === p) { return; }
+      subs.forEach(function (sl) {
         fus.sousEnsembles.push({ idLigne: sl.idLigne, repere: sl.repere, quantite: sl.quantite, nbBesoins: sl.besoins.length });
         sl.besoins.forEach(function (b) {
           var nb = {};
@@ -1321,7 +1368,7 @@
   var CLE_REGLAGES = 'foxyz_suivi_of_reglages_v1';
   var CLE_CONSULT = 'foxyz_suivi_of_consultations_v1';
   var CLE_FICHES_CF = 'foxyz_suivi_of_fiches_cf_v1';
-  var CLE_PRINCIPALES = 'foxyz_suivi_of_principales_v1';
+  var CLE_CASCADES = 'foxyz_suivi_of_cascades_v1';
   var DUREE_CACHE_CF = 7 * 86400000;
 
   function lireLocal(cle, defaut) {
@@ -1503,31 +1550,33 @@
       avert.push(sansCde + ' ligne(s) d\'OF sans n° de commande lisible dans la liste Foxyz (présentation changée ?) : n° repris du tableau des commandes quand il existe.');
     }
 
-    // OF à plusieurs lignes : ligne principale (repère 1 de la fiche OF), en cache tant
-    // qu'elle correspond encore à une ligne de l'OF. Puis une ligne par OF.
+    // OF à plusieurs lignes : n° des OP (revue de lancement), en cache tant que toutes
+    // les LOP de l'OF y sont connues. Les sous-gammes en cascade sont regroupées.
     var multi = ofsMultiLignes(lignesOF);
-    var cacheP = toutRelire ? {} : lireLocal(CLE_PRINCIPALES, {});
-    var principales = {};
-    progres('Lecture des OF à plusieurs lignes…');
+    var cacheN = toutRelire ? {} : lireLocal(CLE_CASCADES, {});
+    var numeros = {};
+    progres('Lecture des OF à plusieurs lignes (gammes en cascade)…');
     await Promise.all(Object.keys(multi).map(function (of) {
-      var c = cacheP[of];
-      if (c && lignesOF.some(function (l) { return l.of === of && majuscule(l.repere) === majuscule(c.repere); })) {
-        principales[of] = c.repere;
+      var c = cacheN[of];
+      var lopsOF = [];
+      lignesOF.forEach(function (l) { if (l.of === of) { lopsOF = lopsOF.concat(l.lops || []); } });
+      if (c && c.numeros && lopsOF.every(function (n) { return c.numeros[n]; })) {
+        numeros[of] = c.numeros;
         return null;
       }
-      return get('/Formulaires/avancement_of.php?id_of=' + multi[of]).then(function (html) {
-        var rep = parserPrincipale(parser(html));
-        if (rep) { cacheP[of] = { repere: rep, lu: Date.now() }; principales[of] = rep; }
+      return get('/Formulaires/revue_lancement_of.php?id_of=' + multi[of]).then(function (html) {
+        var n = parserNumerosOP(parser(html));
+        cacheN[of] = { numeros: n, lu: Date.now() }; numeros[of] = n;
       }).catch(function (e) {
-        avert.push('OF ' + of + ' : ligne principale non lue (' + e.message + ') : lignes affichées séparément.');
+        avert.push('OF ' + of + ' : gammes non lues (' + e.message + ') : lignes affichées séparément.');
       });
     }));
-    Object.keys(cacheP).forEach(function (of) { if (!multi[of]) { delete cacheP[of]; } });
-    ecrireLocal(CLE_PRINCIPALES, cacheP);
-    var fusion = fusionnerSousEnsembles(lignesOF, principales);
+    Object.keys(cacheN).forEach(function (of) { if (!multi[of]) { delete cacheN[of]; } });
+    ecrireLocal(CLE_CASCADES, cacheN);
+    var fusion = fusionnerSousEnsembles(lignesOF, numeros);
     lignesOF = fusion.lignes;
     if (fusion.nonTrouvees.length) {
-      avert.push('Ligne principale non identifiée pour l\'OF ' + fusion.nonTrouvees.join(', ') + ' : ses lignes restent séparées.');
+      avert.push('Gamme parente non identifiée pour une sous-gamme de l\'OF ' + fusion.nonTrouvees.join(', ') + ' : ses lignes restent séparées.');
     }
     var parOF = indexerT9(parserTableau(parser(r[1]), CHAMPS_T9, 'Commandes clients (lignes)'));
     var docT15 = parser(r[2]);
@@ -1552,7 +1601,9 @@
     }
     var fichesALire = Object.keys(tousCF).filter(function (id) {
       var c = cacheCF[id];
-      return !c || !c.lignes || !c.lignes.length || ouvertes[id] || rattachees[id] || (maintenant - (c.lu || 0)) > DUREE_CACHE_CF || aSurveiller(c);
+      // Fiche lue avant v1.3.17 (champ « annulee » absent) : relue une fois.
+      var avantAnnulee = c && c.lignes && c.lignes.some(function (lc) { return lc.annulee === undefined; });
+      return !c || !c.lignes || !c.lignes.length || avantAnnulee || ouvertes[id] || rattachees[id] || (maintenant - (c.lu || 0)) > DUREE_CACHE_CF || aSurveiller(c);
     });
     // Fiches réception (statut et délai par ligne) : CF rattachées ou en cours.
     var receptionsALire = Object.keys(tousCF).filter(function (id) { return ouvertes[id] || rattachees[id]; });
@@ -2578,6 +2629,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.16');
+    console.log('[Foxyz-suivi-of] pret v1.3.17');
   });
 })();
