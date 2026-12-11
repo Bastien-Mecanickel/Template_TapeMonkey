@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.3.17
+// @version      1.4.9
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -25,6 +25,12 @@
  *    - ../Formulaires/commande_fournisseur_rapide.php?id_cf=N     (fiche CF : fournisseur, commentaire,
  *      affectation de chaque ligne, marqueur « Envoyé par mail » ; mise en cache dans le navigateur)
  *    - ../Formulaires/revue_lancement_of.php?id_of=N              (OF à plusieurs lignes : n° des OP, gammes en cascade ; mise en cache)
+ *                                                                 (onglet À approvisionner : LOP / BES / quantité des besoins ; cache 12 h)
+ *    - ../Formulaires/article_fournisseur.php?id_article_four=N    (onglet À approvisionner : unités et lot ; cache 30 j)
+ *  APPELS NATIFS (onglet À approvisionner uniquement, sur clic de Bastien) : consultation_add,
+ *  commande_fournisseur_add. Ils remplissent le panneau natif ; aucun enregistrement par l'outil.
+ *  Avant eux, ouvrir_popup_total (affichage natif de la revue de lancement) si aucun formulaire
+ *  n'est ouvert : le panneau natif ne s'affiche que dans le calque d'un formulaire.
  *    - ../Formulaires/consultation.php?id_consultation=N          (affectations, marqueur « Envoyé par mail » ; mise en cache)
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
  *  Aucun POST vers Foxyz, aucun formulaire modifié, aucun bouton d'action cliqué.
@@ -38,6 +44,61 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.4.9  - 2026-12-11 - À approvisionner : « Revenir au Suivi OF » demande confirmation si le
+ *          panneau Foxyz contient des lignes. Si oui, la page est rechargée (lignes non
+ *          enregistrées abandonnées, aucun enregistrement) et le Suivi OF rouvert sur l'onglet
+ *          « À approvisionner » : plus de mélange avec une action suivante.
+ *  1.4.8  - 2026-12-11 - À approvisionner (demandes Bastien, bilan d'affaire) :
+ *          - surplus réparti au prorata du besoin entre les lignes (repartirSurplus), en
+ *            consultation comme en CF, au lieu de tout mettre sur la 1re ligne ;
+ *          - CF : l'affectation de chaque ligne (taux_affectation_n_m) égale la quantité
+ *            commandée, surplus compris (le surplus est imputé à l'affaire, pas au stock) ;
+ *          - CF : bouton « J'ai enregistré : ouvrir la commande » (nouvel onglet) pour y ajouter
+ *            le transport à la main. Repère : n° de CF le plus haut lu (T15) avant les ajouts.
+ *  1.4.7  - 2026-12-11 - Consultation : après « Ne pas grouper » (ligne créée à 0 par Foxyz),
+ *          l'outil écrit la quantité du besoin dans quantite_ligne_consultation_fournisseur_n de
+ *          cette nouvelle ligne (autorisation de Bastien). Jamais d'enregistrement.
+ *  1.4.6  - 2026-12-11 - À approvisionner : un besoin était déclaré « absent de la revue » alors que
+ *          la revue avait bien le bouton (TEMP : OF 21 AF 6 LOP 66, OF 28, 33, 48, 49). Les LOP
+ *          d'une ligne de la liste OF ne sont que celles citées dans la ligne, pas toutes les
+ *          phases de l'OF. Repli : toute phase de la revue pour cet article, sauf celles d'une
+ *          autre ligne du même OF. Message « absent » plus explicite.
+ *          Consultation : « Grouper avec la ligne n » ADDITIONNE la quantité passée (constat TEMP) ;
+ *          chaque ligne suivante porte donc son besoin, la 1re le reste du total conseillé.
+ *          « Ne pas grouper » crée une ligne à 0 : le récapitulatif dit quoi saisir.
+ *  1.4.5  - 2026-12-04 - À approvisionner, CF : quand Foxyz demande s'il faut grouper un besoin qui
+ *          vient d'une autre revue de lancement (autre OF) que les lignes déjà ajoutées pour
+ *          l'article, l'outil répond lui-même « Ne pas grouper » (autorisation de Bastien). Même
+ *          revue, ou consultation : la question reste à Bastien.
+ *  1.4.4  - 2026-12-04 - À approvisionner, CF : l'outil saisit lui-même le surplus de sécurité dans
+ *          le panneau natif (autorisation de Bastien : modifier les quantités, jamais enregistrer).
+ *          Sur la 1re ligne ajoutée de l'article : « Affectation » (total_stock_fournisseur_ligne_n)
+ *          portée au total conseillé, modification_qte_cf(n) (l'affectation à l'OF reste égale au
+ *          besoin, le surplus va en stock), puis « Quantité » = total / taux (comme l'icône native).
+ *          Validé sur TEMP : OF 27, 200 U + 1 de surplus = 201 U, affectation LOP 111 = 200 U.
+ *  1.4.3  - 2026-12-04 - À approvisionner, CF : le « Grouper avec la ligne n » de Foxyz ne fait rien
+ *          quand la ligne vient d'un autre OF que celle à grouper (son code vise #detail_lcf_n, absent :
+ *          constat TEMP, OF 27 + OF 22). Dans la même revue, il fonctionne (usage PROD de Bastien).
+ *          L'outil conseille donc « Ne pas grouper » si l'OF diffère (une ligne de CF par OF, chacune
+ *          avec sa LOP et son BES), « Grouper » possible si même OF. Le récapitulatif dit sur quelle
+ *          ligne saisir le surplus de sécurité. Consultations inchangées.
+ *  1.4.2  - 2026-12-04 - À approvisionner : le panneau natif n'apparaît que si un formulaire Foxyz
+ *          est ouvert (#cadre_total_couche masqué sinon, constat TEMP) : l'outil ouvre d'abord la
+ *          revue de lancement du 1er OF (ouvrir_popup_total, simple affichage). La question
+ *          « Grouper » est amenée à l'écran. Onglet plus lisible (police 14 px, boutons et champs
+ *          plus grands). « RAB » renommé « surplus de sécurité ».
+ *  1.4.1  - 2026-12-04 - Colonnes des tableaux : si l'id_foxyz_champ est introuvable, recherche par
+ *          libellé exact (placeholder du filtre). Un champ créé à la main n'a pas le même id sur
+ *          TEMP (« N° Consultation » T15 : 4317) que sur PROD (4318).
+ *  1.4.0  - 2026-12-04 - Onglet « À approvisionner » (exception à la lecture seule, CLAUDE.md §4) :
+ *          besoins non couverts par famille et article, avec LOP et n° de besoin lus dans la
+ *          revue de lancement, quantité conseillée (RAB par famille + conversion en unité
+ *          d'achat + lot, fiche article fournisseur). « Consulter » / « Commander » remplit le
+ *          panneau NATIF Foxyz (consultation_add / commande_fournisseur_add), ligne par ligne, en
+ *          attendant la réponse de Bastien à « Grouper avec la ligne n ». L'outil n'enregistre
+ *          jamais : Bastien vérifie, ajuste et clique sur Enregistrer.
+ *  1.3.18 - 2026-12-04 - N° d'article fournisseur (AF. n) cliquable devant chaque besoin : ouvre
+ *          la fiche article_fournisseur.php. N° lu dans T13 (déjà chargé), par référence.
  *  1.3.17 - 2026-12-04 - Lignes de CF annulées (bloc « Ligne annulée » de la fiche CF, ex. CF 454
  *          LCF 1112) ignorées : ni CF non rattachée, ni rattachement. Fiches en cache relues une fois.
  *          Regroupement des lignes d'un OF limité aux gammes EN CASCADE : une ligne dont toutes
@@ -203,6 +264,7 @@
     consultation: { id: 4318, libelle: 'N° Consultation' }
   };
   var CHAMPS_T13 = {
+    numero:    { id: 350, libelle: 'N° Article fournisseur', optionnel: true },
     reference: { id: 352, libelle: 'Référence' },
     type:      { id: 353, libelle: 'Type' }
   };
@@ -224,6 +286,31 @@
       if (ref && l.type && !t[ref]) { t[ref] = majuscule(l.type); }
     });
     return t;
+  }
+
+  /** Index référence d'article -> n° d'article fournisseur (AF), depuis T13 (v1.3.18). */
+  function indexerArticles(lignesT13) {
+    var t = {};
+    (lignesT13 || []).forEach(function (l) {
+      var ref = majuscule(l.reference);
+      if (ref && /^\d+$/.test(l.numero || '') && !t[ref]) { t[ref] = l.numero; }
+    });
+    return t;
+  }
+
+  /**
+   * N° d'article fournisseur d'un besoin : par référence ; sinon la plus longue
+   * référence T13 par laquelle commence le libellé, suivie de « ( » (référence
+   * contenant elle-même des parenthèses, ex. « BLOC LAITON CuZn40Pb3 (BARRE …) »).
+   */
+  function numeroArticle(b, articles) {
+    if (!articles) { return ''; }
+    if (b.reference && articles[majuscule(b.reference)]) { return articles[majuscule(b.reference)]; }
+    var lib = majuscule(b.libelle), best = '';
+    Object.keys(articles).forEach(function (ref) {
+      if (ref.length > best.length && lib.indexOf(ref + ' (') === 0) { best = ref; }
+    });
+    return best ? articles[best] : '';
   }
 
   /** Famille d'un article : T13 par référence, sinon « (TYPE / FAMILLE / ) » du libellé de réception. */
@@ -436,6 +523,13 @@
       Array.prototype.forEach.call(ths, function (th, i) {
         if (pos === -1 && th.querySelector('[id_foxyz_champ="' + champs[nom].id + '"]')) { pos = i; }
       });
+      // Repli (v1.4.1) : libellé exact du filtre de colonne (id différent entre TEMP et PROD).
+      if (pos === -1) {
+        Array.prototype.forEach.call(ths, function (th, i) {
+          var f = th.querySelector('input[placeholder]');
+          if (pos === -1 && f && majuscule(f.getAttribute('placeholder')) === majuscule(champs[nom].libelle)) { pos = i; }
+        });
+      }
       if (pos !== -1) { index[nom] = pos; } else if (!champs[nom].optionnel) { manquantes.push(champs[nom].libelle); }
     });
     if (manquantes.length) {
@@ -1209,6 +1303,7 @@
         besoins: l.besoins,
         cfs: l.cfs,
         sousEnsembles: l.sousEnsembles || [],
+        lops: l.lops || [],
         dateClient: l.dateClient || (t9 && t9.dateClient) || null,
         commercial: t9 ? (t9.commercial || 'Sans commercial') : 'Commande introuvable',
         cfsAssociees: associerLignesCF(l.cfs, receptions, l.of)
@@ -1357,6 +1452,219 @@
     return (liste || []).filter(function (x) { return motif.test(String(x.name || '')); })[0] || null;
   }
 
+  // ---------------------------------------------------------------- approvisionnement (v1.4)
+
+  /**
+   * Revue de lancement (revue_lancement_of.php, GET) : besoins d'achat proposés par Foxyz.
+   * Boutons natifs relevés (PROD, OF 844) :
+   *   consultation_add('AF. 716','LOP. 2787','',1)                 -> article, phase, quantité
+   *   commande_fournisseur_add('BES. 2373','LOP. 2787','AF. 716')  -> n° de besoin
+   * Renvoie [{ af, lop, qte (null si absente), bes ('' si absent) }], une entrée par article et phase.
+   */
+  function parserBesoinsRevue(html) {
+    var res = [], index = {};
+    function entree(af, lop) {
+      var k = af + '|' + lop;
+      if (!index[k]) { index[k] = { af: af, lop: lop, qte: null, bes: '' }; res.push(index[k]); }
+      return index[k];
+    }
+    var t = String(html || '').replace(/&#0?39;|&apos;/g, "'");
+    var re = /consultation_add\(\s*'AF\.\s*(\d+)'\s*,\s*'LOP\.\s*(\d+)'\s*,\s*'[^']*'\s*,\s*'?([\d.]+)'?\s*\)/g;
+    var m;
+    while ((m = re.exec(t))) { entree(m[1], m[2]).qte = parseFloat(m[3]); }
+    re = /commande_fournisseur_add\(\s*'BES\.\s*(\d+)'\s*,\s*'LOP\.\s*(\d+)'\s*,\s*'AF\.\s*(\d+)'\s*\)/g;
+    while ((m = re.exec(t))) { entree(m[3], m[2]).bes = m[1]; }
+    return res;
+  }
+
+  /**
+   * Fiche article fournisseur (article_fournisseur.php, GET) : unité d'achat (ex. « C : CENT »),
+   * taux de conversion vers l'unité de gestion (100), taille de lot par commande, minimum.
+   */
+  function parserConditionnement(doc) {
+    function v(id) {
+      var e = doc.querySelector('#' + id);
+      if (!e) { return ''; }
+      if (e.tagName === 'SELECT') { var o = e.options[e.selectedIndex]; return propre(o ? o.textContent : ''); }
+      return propre(e.value);
+    }
+    function n(id) { var x = parseFloat(v(id).replace(/\s/g, '').replace(',', '.')); return isFinite(x) ? x : 0; }
+    function code(u) { return (String(u).match(/^([^:]+?)\s*:/) || ['', u])[1].trim(); }
+    return {
+      uniteAchat: code(v('unite_article_four')), libelleAchat: v('unite_article_four'),
+      taux: n('taux_unite_unite_int') || 1,
+      uniteGestion: code(v('unite_int_af')),
+      lot: n('quantite_commande') || 1,
+      minimum: n('minimum_commande_article_fournisseur'),
+      famille: majuscule(v('famille_fourniture'))
+    };
+  }
+
+  /** « 1 234,5 » -> 1234.5 ; vide -> 0. */
+  function nombre(x) {
+    var v = parseFloat(String(x == null ? '' : x).replace(/[\s\u00a0]/g, '').replace(',', '.'));
+    return isFinite(v) ? v : 0;
+  }
+
+  /**
+   * Quantité conseillée (v1.4) : besoin (unité de gestion) + RAB, convertie en unité d'achat
+   * (taux, arrondi supérieur) puis arrondie au lot de commande. Constat TEMP : Foxyz prend la
+   * quantité de consultation_add en unité d'achat, sans conversion.
+   * rab = { type: 'u' (unités de gestion) | '%', val } ou null.
+   */
+  function quantiteConseillee(besoin, cond, rab) {
+    var b = nombre(besoin);
+    var c = cond || {};
+    var r = 0;
+    if (rab && nombre(rab.val) > 0) {
+      r = rab.type === '%' ? Math.ceil(b * nombre(rab.val) / 100 - 1e-9) : Math.ceil(nombre(rab.val) - 1e-9);
+    }
+    var taux = nombre(c.taux) > 0 ? nombre(c.taux) : 1;
+    var lot = nombre(c.lot) > 1 ? nombre(c.lot) : 1;
+    var achat = Math.ceil((b + r) / taux - 1e-9);
+    achat = Math.ceil(achat / lot - 1e-9) * lot;
+    return { rab: r, totalGestion: b + r, achat: achat, uniteAchat: c.uniteAchat || '', uniteGestion: c.uniteGestion || '', taux: taux, lot: lot };
+  }
+
+  /**
+   * Besoins à approvisionner (v1.4) : besoins non couverts (règle 1) et non ignorés, avec
+   * n° d'article (T13), rapprochés de la revue de lancement de l'OF (même article, phase de
+   * la ligne d'OF). revues = { of: parserBesoinsRevue(...) }.
+   * Renvoie [{ cle, ligne, besoin, af, lop, bes, qte, horsRevue }].
+   */
+  function besoinsAApprovisionner(lignes, revues, articles, ignores) {
+    var res = [];
+    var lopsParOF = {};
+    (lignes || []).forEach(function (l) {
+      (lopsParOF[l.of] = lopsParOF[l.of] || []).push({ ligne: l, lops: l.lops || [] });
+    });
+    (lignes || []).forEach(function (l) {
+      var r1 = (l.motifs || []).filter(function (m) { return m.regle === 1; })[0];
+      if (!r1) { return; }
+      var vus = {};
+      r1.besoins.forEach(function (b) {
+        if (besoinIgnore(l.idLigne, b, ignores)) { return; }
+        var af = numeroArticle(b, articles);
+        if (af && vus[af]) { return; }
+        if (af) { vus[af] = true; }
+        var lops = l.lops || [];
+        var duOF = af ? ((revues || {})[l.of] || []).filter(function (x) { return x.af === af; }) : [];
+        var rev = duOF.filter(function (x) { return !lops.length || lops.indexOf(x.lop) !== -1; });
+        if (!rev.length && duOF.length) {
+          // Repli (v1.4.6) : la ligne de la liste OF ne cite pas toutes les phases de l'OF.
+          var autres = [];
+          lopsParOF[l.of].forEach(function (o) { if (o.ligne !== l) { autres = autres.concat(o.lops); } });
+          rev = duOF.filter(function (x) { return autres.indexOf(x.lop) === -1; });
+        }
+        if (!rev.length) {
+          res.push({ cle: l.idLigne + '|' + (af || b.cle) + '|', ligne: l, besoin: b, af: af, lop: '', bes: '', qte: nombre(b.qte), horsRevue: true });
+          return;
+        }
+        rev.forEach(function (x) {
+          res.push({ cle: l.idLigne + '|' + af + '|' + x.lop, ligne: l, besoin: b, af: af, lop: x.lop, bes: x.bes,
+            qte: x.qte !== null && x.qte !== undefined ? x.qte : nombre(b.qte), horsRevue: false });
+        });
+      });
+    });
+    return res;
+  }
+
+  /**
+   * Étapes d'ajout au panneau natif (v1.4). Consultation : par article, la 1re ligne porte la
+   * quantité conseillée (en unité d'achat), les suivantes 0 (Bastien répond « Grouper avec la
+   * ligne n » : la LOP s'ajoute sans changer la quantité, vérifié sur TEMP). CF : la fonction
+   * native reprend la quantité du besoin ; la quantité conseillée est affichée pour ajustement
+   * manuel. items = besoinsAApprovisionner(...) sélectionnés ; conseil = { af: quantiteConseillee }.
+   */
+  function etapesAppro(type, items, conseil) {
+    var parAf = {}, ordre = [];
+    items.forEach(function (x) {
+      if (x.horsRevue || !x.af || !x.lop) { return; }
+      if (type === 'cf' && !x.bes) { return; }
+      if (!parAf[x.af]) { parAf[x.af] = []; ordre.push(x.af); }
+      parAf[x.af].push(x);
+    });
+    var etapes = [];
+    ordre.forEach(function (af) {
+      var q = (conseil && conseil[af]) || null;
+      var taux = q && nombre(q.taux) > 0 ? nombre(q.taux) : 1;
+      // v1.4.6 : « Grouper » additionne -> lignes suivantes = leur besoin (unité d'achat), 1re = le reste.
+      // v1.4.8 : chaque ligne = son besoin + sa part du surplus (prorata) ; « Grouper » additionne -> total conseillé.
+      var propres = parAf[af].map(function (x) { return Math.ceil(nombre(x.qte) / taux - 1e-9); });
+      var reparties = q ? repartirSurplus(propres, q.achat, 1) : parAf[af].map(function (x) { return x.qte; });
+      parAf[af].forEach(function (x, i) {
+        etapes.push({ af: af, lop: x.lop, bes: x.bes, of: x.ligne.of, idOf: x.ligne.idOf, premiere: i === 0,
+          qteAppel: type === 'cons' ? reparties[i] : null,
+          conseil: q, libelle: x.besoin.libelle });
+      });
+    });
+    return etapes;
+  }
+
+  /**
+   * Surplus à saisir dans le panneau CF (v1.4.4). lignes = [{ n, af, bes, total }] (lignes du
+   * panneau ajoutées par l'outil, total en unité de gestion). conseil = { af: quantiteConseillee }.
+   * Le complément (total conseillé - somme des lignes de l'article) va sur la 1re ligne de l'article.
+   * Renvoie [{ n, af, bes, total, ajout }].
+   */
+  /**
+   * Répartition au prorata (v1.4.8) : porte la somme des besoins à « cible » en ajoutant à chaque
+   * besoin une part du surplus proportionnelle à ce besoin, par pas entiers (pas = taux pour un
+   * article au cent). Plus forts restes d'abord ; le reliquat inférieur à un pas va au plus gros
+   * besoin. Besoins tous nuls : parts égales. Renvoie les nouvelles quantités (même ordre).
+   */
+  function repartirSurplus(besoins, cible, pas) {
+    var b = (besoins || []).map(nombre);
+    var res = b.slice();
+    if (!b.length) { return res; }
+    var p = nombre(pas) > 0 ? nombre(pas) : 1;
+    var somme = b.reduce(function (t, v) { return t + v; }, 0);
+    var extra = Math.round((nombre(cible) - somme) * 1000) / 1000;
+    if (!(extra > 0)) { return res; }
+    var poids = somme > 0 ? b : b.map(function () { return 1; });
+    var total = poids.reduce(function (t, v) { return t + v; }, 0);
+    var nbPas = Math.floor(extra / p + 1e-9);
+    var parts = poids.map(function (w) { return nbPas * w / total; });
+    var entiers = parts.map(function (x) { return Math.floor(x + 1e-9); });
+    var reste = nbPas - entiers.reduce(function (t, v) { return t + v; }, 0);
+    var ordre = parts.map(function (x, i) { return i; }).sort(function (i, j) {
+      return (parts[j] - entiers[j]) - (parts[i] - entiers[i]) || poids[j] - poids[i] || i - j;
+    });
+    for (var k = 0; k < reste; k++) { entiers[ordre[k % ordre.length]]++; }
+    var gros = 0;
+    b.forEach(function (v, i) { if (v > b[gros]) { gros = i; } });
+    res = b.map(function (v, i) { return Math.round((v + entiers[i] * p) * 1000) / 1000; });
+    var reliquat = Math.round((extra - nbPas * p) * 1000) / 1000;
+    if (reliquat > 0) { res[gros] = Math.round((res[gros] + reliquat) * 1000) / 1000; }
+    return res;
+  }
+
+  /**
+   * Surplus à saisir dans le panneau CF (v1.4.4, prorata v1.4.8). lignes = [{ n, af, bes, total }]
+   * (lignes du panneau ajoutées par l'outil, total en unité de gestion). conseil = { af: quantiteConseillee }.
+   * Renvoie [{ n, af, bes, total, ajout }] pour chaque ligne qui reçoit une part du surplus.
+   */
+  function surplusCF(lignes, conseil) {
+    var parAf = {}, ordre = [];
+    (lignes || []).forEach(function (l) {
+      if (!parAf[l.af]) { parAf[l.af] = []; ordre.push(l.af); }
+      parAf[l.af].push(l);
+    });
+    var res = [];
+    ordre.forEach(function (af) {
+      var q = (conseil || {})[af];
+      if (!q) { return; }
+      var ls = parAf[af];
+      var taux = nombre(q.taux) > 0 ? nombre(q.taux) : 1;
+      var nouv = repartirSurplus(ls.map(function (l) { return l.total; }), nombre(q.achat) * taux, taux);
+      ls.forEach(function (l, i) {
+        var ajout = Math.round((nouv[i] - nombre(l.total)) * 1000) / 1000;
+        if (ajout > 0) { res.push({ n: l.n, af: af, bes: l.bes, total: nouv[i], ajout: ajout }); }
+      });
+    });
+    return res;
+  }
+
   // ===== FIN LOGIQUE SUIVI OF
 
   if (typeof window === 'undefined' || typeof document === 'undefined') { return; }
@@ -1370,6 +1678,10 @@
   var CLE_FICHES_CF = 'foxyz_suivi_of_fiches_cf_v1';
   var CLE_CASCADES = 'foxyz_suivi_of_cascades_v1';
   var DUREE_CACHE_CF = 7 * 86400000;
+  var CLE_REVUES = 'foxyz_suivi_of_revues_v1';
+  var CLE_CONDITIONNEMENTS = 'foxyz_suivi_of_conditionnements_v1';
+  var DUREE_REVUE = 12 * 3600000;
+  var DUREE_CONDITIONNEMENT = 30 * 86400000;
 
   function lireLocal(cle, defaut) {
     try { var v = window.localStorage.getItem(cle); return v ? JSON.parse(v) : defaut; } catch (e) { return defaut; }
@@ -1383,6 +1695,7 @@
   reglages.ignores = reglages.ignores || {};
   reglages.groupe = reglages.groupe || 'commande';
   reglages.familles = reglages.familles || {};   // famille -> true/false (absente = valeur par défaut)
+  reglages.rab = reglages.rab || {};             // famille -> { type: 'u' | '%', val } (v1.4)
   function familleCochee(f) {
     return reglages.familles[f] !== undefined ? !!reglages.familles[f] : FAMILLES_DEFAUT.indexOf(f) !== -1;
   }
@@ -1537,10 +1850,12 @@
       get(urlTableau(13, '')).catch(function (e) { return e; })
     ]);
     // Familles d'articles (T13 « Type ») : frais de port et filtre de l'onglet CF.
-    var types = {};
+    var types = {}, articles = {};
     try {
       if (r[4] instanceof Error) { throw r[4]; }
-      types = indexerTypes(parserTableau(parser(r[4]), CHAMPS_T13, 'Articles fournisseurs'));
+      var lignesT13 = parserTableau(parser(r[4]), CHAMPS_T13, 'Articles fournisseurs');
+      types = indexerTypes(lignesT13);
+      articles = indexerArticles(lignesT13);
     } catch (e) {
       avert.push('Familles d\'articles non lues (' + e.message + ') : frais de port reconnus au libellé seulement, filtre Familles limité.');
     }
@@ -1654,7 +1969,7 @@
     var analyse = analyserCFNonRattachees(cacheCF, ouvertes, receptions, lignes, types);
     lignes.forEach(function (l) { l.pistes = analyse.pistesParLigne[l.idLigne] || []; });
     return {
-      lignes: lignes, cfNonRattachees: analyse.lignesCF, erreurs: erreurs, avertissements: avert,
+      lignes: lignes, cfNonRattachees: analyse.lignesCF, articles: articles, types: types, erreurs: erreurs, avertissements: avert,
       stats: { requetes: nbRequetes, duree: Date.now() - t0, cf: Object.keys(tousCF).length, consultations: consultations.length, rattachementsFiches: ajouts }
     };
   }
@@ -1665,6 +1980,8 @@
 
   var HASH_FICHE = '#foxyz_fiche=';
   var HASH_OUTIL = '#foxyz_suivi_of';
+  /** Retour au Suivi OF après abandon d'une action « À approvisionner » (v1.4.9, sessionStorage). */
+  var CLE_RETOUR_APPRO = 'foxyz_suivi_of_retour_appro';
 
   function urlInterfaces() {
     return base() + '/Interfaces/';
@@ -1676,6 +1993,16 @@
 
   /** À l'arrivée dans un onglet ouvert par l'outil : ouvre la fiche demandée. */
   function traiterHash() {
+    var retour = null;
+    try { retour = JSON.parse(sessionStorage.getItem(CLE_RETOUR_APPRO) || 'null'); sessionStorage.removeItem(CLE_RETOUR_APPRO); } catch (e) { retour = null; }
+    if (retour && Date.now() - (retour.t || 0) < 60000) {
+      etat.vue = 'appro';
+      setTimeout(function () {
+        ouvrirPanneau(retour.dedie === true);
+        attendre(function () { return !!etat.donnees; }, 120000).then(function (ok) { if (ok && etat.vue === 'appro') { chargerAppro(false); } });
+      }, 400);
+      return;
+    }
     var h = location.hash || '';
     if (h.indexOf(HASH_FICHE) === 0) {
       var chemin = '';
@@ -1698,7 +2025,8 @@
   var etat = {
     donnees: null, commercial: null, alertesSeules: false, recherche: '', tri: { col: 'date', sens: 1 },
     horodatage: null, deplies: {}, toutDeplie: false, ongletDedie: false, filtreNiveaux: {},
-    vue: 'of', cfToutes: false, selection: {}, visibles: []
+    vue: 'of', cfToutes: false, selection: {}, visibles: [],
+    appro: { charge: false, enCours: false, progres: '', revues: {}, conds: {}, coches: {}, rabArt: {}, erreurs: [] }
   };
   var refs = null;
 
@@ -1744,7 +2072,14 @@
     '#foxyz_suivi_of .sof-pistes summary{cursor:pointer;font-size:12px;color:#7E57C2;margin-top:4px;list-style:none;}' +
     '#foxyz_suivi_of .sof-pistes[open] summary{margin-bottom:2px;}' +
     '#foxyz_suivi_of .sof-pistes summary::-webkit-details-marker{display:none;}' +
-    '#foxyz_suivi_of .sof-piste{font-size:12px;color:#555;background:#F3F0FF;border-left:3px solid #7E57C2;padding:3px 6px;margin-top:4px;}'
+    '#foxyz_suivi_of .sof-piste{font-size:12px;color:#555;background:#F3F0FF;border-left:3px solid #7E57C2;padding:3px 6px;margin-top:4px;}',
+    '#foxyz_suivi_of .sof-appro{font-size:14px;}',
+    '#foxyz_suivi_of .sof-appro td{padding:8px 10px;}',
+    '#foxyz_suivi_of .sof-appro th{font-size:14px;}',
+    '#foxyz_suivi_of .sof-appro .sof-btn{font-size:14px;padding:6px 14px;}',
+    '#foxyz_suivi_of .sof-appro .sof-mini{font-size:13px;}',
+    '#foxyz_suivi_of .sof-appro input[type=number],#foxyz_suivi_of .sof-appro select{font-size:14px;padding:3px 4px;}',
+    '#foxyz_suivi_of .sof-appro input[type=checkbox]{width:18px;height:18px;vertical-align:middle;}'
   ].join(NL);
 
   function creerPanneau(dedie) {
@@ -1761,6 +2096,7 @@
       '<b style="color:' + COULEUR + ';font-size:16px;margin-right:6px;">Suivi OF</b>' +
       '<button class="sof-btn" data-vue="of">OF en cours</button>' +
       '<button class="sof-btn" data-vue="cf">CF non rattachées <span data-r="nbcf"></span></button>' +
+      '<button class="sof-btn" data-vue="appro" title="Besoins non couverts : remplir le panneau natif de consultation ou de CF, avec la bonne LOP">À approvisionner</button>' +
       '<label>Commercial <select data-r="commercial" style="font-size:13px;"></select></label>' +
       '<label data-r="lblgroupe">Regrouper par <select data-r="groupe" style="font-size:13px;">' +
         '<option value="commande">Commercial › Commande</option>' +
@@ -1894,7 +2230,9 @@
       }
     });
 
+    corps.addEventListener('change', function (ev) { evenementAppro(ev); });
     corps.addEventListener('click', function (ev) {
+      if (evenementAppro(ev)) { return; }
       var sel = ev.target.closest('[data-sel]');
       if (sel) {
         var ids = sel.getAttribute('data-sel').split(',');
@@ -2279,7 +2617,9 @@
       var cleB = cleIgnoreBesoin(l.idLigne, b);
       var ignLigne = !!reglages.ignores[cleB];
       var ignArt = !!reglages.ignores['*|' + b.cleArticle];
-      var txt = (b.qte ? '<b>' + esc(b.qte + ' ' + b.unite) + '</b> ' : '') + esc(b.libelle) +
+      var af = numeroArticle(b, etat.donnees && etat.donnees.articles);
+      var txt = (b.qte ? '<b>' + esc(b.qte + ' ' + b.unite) + '</b> ' : '') +
+        (af ? lien('../Formulaires/article_fournisseur.php?id_article_four=' + af, 'AF. ' + af) + ' ' : '') + esc(b.libelle) +
         (b.sousEnsemble ? ' <span style="font-size:11px;color:#777;white-space:nowrap;" title="Besoin du sous-ensemble">· ' + esc(b.sousEnsemble) + '</span>' : '');
       if (ignLigne || ignArt) {
         return '<div class="sof-item" style="color:#999;"><span style="text-decoration:line-through;">' + txt + '</span> <i style="font-size:11px;">' +
@@ -2430,6 +2770,11 @@
       b.classList.toggle('actif', b.getAttribute('data-vue') === etat.vue);
     });
     var vueOF = etat.vue === 'of';
+    if (etat.vue === 'appro') {
+      ['lblgroupe', 'lblalertes', 'deplier', 'compteurs', 'lblcftoutes', 'lblfamilles', 'selection', 'menufamilles'].forEach(function (k) { refs[k].style.display = 'none'; });
+      rendreAppro();
+      return;
+    }
     refs.lblgroupe.style.display = vueOF ? '' : 'none';
     refs.lblalertes.style.display = vueOF ? '' : 'none';
     refs.deplier.style.display = vueOF ? '' : 'none';
@@ -2549,6 +2894,488 @@
       }).join('');
   }
 
+  // =========================================================================
+  //  ONGLET « À APPROVISIONNER » (v1.4)
+  //  Exception à la lecture seule (CLAUDE.md §4) : les DEUX seuls appels qui peuvent mener à
+  //  une écriture sont consultation_add et commande_fournisseur_add (fonctions natives Foxyz),
+  //  dans appelNatif(). Ils remplissent le panneau natif ; Bastien enregistre lui-même.
+  // =========================================================================
+
+  /** Lit (ou reprend du cache) les revues de lancement et les fiches articles utiles. */
+  async function chargerAppro(force) {
+    var a = etat.appro;
+    if (a.enCours || !etat.donnees) { return; }
+    a.enCours = true; a.erreurs = [];
+    var lignes = etat.donnees.lignes, articles = etat.donnees.articles || {};
+    function progres(t) { a.progres = t; if (etat.vue === 'appro') { rendre(); } }
+    try {
+      var cacheR = force ? {} : lireLocal(CLE_REVUES, {});
+      var cacheC = force ? {} : lireLocal(CLE_CONDITIONNEMENTS, {});
+      var maintenant = Date.now();
+      var ofs = {};
+      besoinsAApprovisionner(lignes, {}, articles, reglages.ignores).forEach(function (x) { if (x.af) { ofs[x.ligne.of] = x.ligne.idOf; } });
+      var aLireR = Object.keys(ofs).filter(function (of) { return !cacheR[of] || maintenant - (cacheR[of].lu || 0) > DUREE_REVUE; });
+      var faits = 0;
+      progres('Lecture des revues de lancement (0/' + aLireR.length + ')…');
+      await Promise.all(aLireR.map(function (of) {
+        return lireGET('/Formulaires/revue_lancement_of.php?id_of=' + ofs[of]).then(function (html) {
+          cacheR[of] = { besoins: parserBesoinsRevue(html), lu: Date.now() };
+        }).catch(function (e) { a.erreurs.push('OF ' + of + ' : revue de lancement non lue (' + e.message + ')'); })
+          .then(function () { faits++; if (faits % 5 === 0) { progres('Lecture des revues de lancement (' + faits + '/' + aLireR.length + ')…'); } });
+      }));
+      Object.keys(cacheR).forEach(function (of) { if (!ofs[of]) { delete cacheR[of]; } });
+      ecrireLocal(CLE_REVUES, cacheR);
+      var revues = {};
+      Object.keys(cacheR).forEach(function (of) { revues[of] = cacheR[of].besoins; });
+      var afs = {};
+      besoinsAApprovisionner(lignes, revues, articles, reglages.ignores).forEach(function (x) { if (x.af) { afs[x.af] = true; } });
+      var aLireC = Object.keys(afs).filter(function (af) { return !cacheC[af] || maintenant - (cacheC[af].lu || 0) > DUREE_CONDITIONNEMENT; });
+      faits = 0;
+      progres('Lecture des fiches articles (0/' + aLireC.length + ')…');
+      await Promise.all(aLireC.map(function (af) {
+        return lireGET('/Formulaires/article_fournisseur.php?id_article_four=' + af).then(function (html) {
+          var c = parserConditionnement(parser(html));
+          c.lu = Date.now();
+          cacheC[af] = c;
+        }).catch(function (e) { a.erreurs.push('AF ' + af + ' : fiche article non lue (' + e.message + ')'); })
+          .then(function () { faits++; if (faits % 5 === 0) { progres('Lecture des fiches articles (' + faits + '/' + aLireC.length + ')…'); } });
+      }));
+      ecrireLocal(CLE_CONDITIONNEMENTS, cacheC);
+      a.revues = revues; a.conds = cacheC; a.charge = true;
+    } catch (e) {
+      a.erreurs.push(e.message);
+    }
+    a.enCours = false;
+    if (etat.vue === 'appro') { rendre(); }
+  }
+
+  function familleAppro(x) {
+    var c = etat.appro.conds[x.af] || {};
+    return familleArticle(x.besoin.reference, '', etat.donnees.types) || c.famille || FAMILLE_INCONNUE;
+  }
+
+  function rabDe(af, famille) {
+    return etat.appro.rabArt[af] || reglages.rab[famille] || null;
+  }
+
+  /** Besoins visibles (commercial, recherche), groupés par famille puis article. */
+  function donneesAppro() {
+    var a = etat.appro;
+    var rq = etat.recherche.trim().toLowerCase();
+    var lignes = etat.donnees.lignes.filter(function (l) { return etat.commercial === '*' || l.commercial === etat.commercial; });
+    var items = besoinsAApprovisionner(lignes, a.revues, etat.donnees.articles || {}, reglages.ignores).filter(function (x) {
+      if (!rq) { return true; }
+      var l = x.ligne;
+      return [x.af ? 'af. ' + x.af : '', x.besoin.libelle, 'of ' + l.of, 'cde ' + l.commande, l.client, l.repere].join(' ').toLowerCase().indexOf(rq) !== -1;
+    });
+    var fam = {};
+    items.forEach(function (x) {
+      var f = familleAppro(x);
+      var k = x.af || ('?' + x.besoin.reference);
+      fam[f] = fam[f] || {};
+      (fam[f][k] = fam[f][k] || []).push(x);
+    });
+    return fam;
+  }
+
+  /** Quantité conseillée d'un article sur ses lignes cochées (toutes si aucune). */
+  function conseilArticle(af, rows, famille) {
+    var coches = rows.filter(function (x) { return etat.appro.coches[x.cle]; });
+    var base = coches.length ? coches : rows;
+    var total = base.reduce(function (s, x) { return s + x.qte; }, 0);
+    return quantiteConseillee(total, etat.appro.conds[af], rabDe(af, famille));
+  }
+
+  function rendreAppro() {
+    var a = etat.appro;
+    var h = '';
+    if (!a.charge) {
+      h = '<div style="padding:24px;max-width:820px;line-height:1.5;">' +
+        '<p><b>Besoins non couverts</b> regroupés par famille et par article, avec la phase (LOP) et le n° de besoin de la ' +
+        'revue de lancement. Les boutons <b>Consulter</b> / <b>Commander</b> remplissent le <b>panneau natif</b> de Foxyz, ' +
+        'une ligne par besoin coché, rattachée à sa LOP. <b>L\'outil n\'enregistre jamais</b> : tu vérifies, tu choisis le ' +
+        'fournisseur, tu ajustes, et tu cliques toi-même sur Enregistrer.</p>' +
+        '<p style="color:#777;">Première ouverture : lecture des revues de lancement des OF concernés et des fiches articles ' +
+        '(mise en cache).</p>' +
+        (a.enCours ? '<p><b>' + esc(a.progres) + '</b></p>' : '<button class="sof-btn actif" data-appro="charger">Charger les besoins à approvisionner</button>') +
+        '</div>';
+      refs.corps.innerHTML = h;
+      return;
+    }
+    var fam = donneesAppro();
+    var familles = Object.keys(fam).sort(function (x, y) { return x === FAMILLE_INCONNUE ? 1 : y === FAMILLE_INCONNUE ? -1 : x < y ? -1 : 1; });
+    h += '<div class="sof-appro" style="padding:8px 14px;color:#555;font-size:14px;background:#fafafa;border-bottom:1px solid #ddd;">' +
+      'Coche les besoins (même famille), règle le surplus de sécurité, puis <b>Consulter</b> ou <b>Commander</b> : le panneau Foxyz s\'ouvre et se remplit ligne par ligne. ' +
+      'Quand Foxyz demande « Grouper avec la ligne n », réponds dans son panneau : l\'outil attend. ' +
+      '<span class="sof-mini" data-appro="relire" title="Relire les revues de lancement et les fiches articles">relire les revues et fiches</span>' +
+      (a.erreurs.length ? '<div style="color:#B71C1C;margin-top:4px;">' + a.erreurs.map(esc).join('<br>') + '</div>' : '') + '</div>';
+    if (!familles.length) {
+      refs.corps.innerHTML = h + '<div style="padding:30px;text-align:center;color:#777;">Aucun besoin à approvisionner.</div>';
+      return;
+    }
+    h += '<table class="sof-appro" style="border-collapse:collapse;width:100%;"><thead><tr>' +
+      ['', 'Article / besoin', 'OF / commande', 'Date client', 'Phase', 'Besoin', 'Quantité conseillée'].map(function (t) { return '<th>' + t + '</th>'; }).join('') +
+      '</tr></thead><tbody>';
+    familles.forEach(function (f) {
+      var r = reglages.rab[f] || {};
+      var nbCoches = 0;
+      Object.keys(fam[f]).forEach(function (k) { fam[f][k].forEach(function (x) { if (a.coches[x.cle]) { nbCoches++; } }); });
+      h += '<tr><td colspan="7" style="background:#FBEDE7;border-top:2px solid ' + COULEUR + ';padding:7px 8px;">' +
+        '<b style="color:' + COULEUR + ';font-size:14px;">' + esc(f) + '</b>' +
+        '<span style="margin-left:16px;font-size:13px;">Surplus de sécurité par défaut : <input type="number" min="0" step="1" data-rab-famille="' + esc(f) + '" value="' + esc(r.val || '') + '" style="width:70px;font-size:13px;"> ' +
+        '<select data-rabtype-famille="' + esc(f) + '" style="font-size:13px;"><option value="u"' + (r.type !== '%' ? ' selected' : '') + '>unités</option><option value="%"' + (r.type === '%' ? ' selected' : '') + '>%</option></select></span>' +
+        '<span style="float:right;">' +
+        '<button class="sof-btn" data-appro-action="cons" data-famille="' + esc(f) + '"' + (nbCoches ? '' : ' disabled') + '>Consulter la sélection (' + nbCoches + ')</button> ' +
+        '<button class="sof-btn" data-appro-action="cf" data-famille="' + esc(f) + '"' + (nbCoches ? '' : ' disabled') + '>Commander la sélection (' + nbCoches + ')</button></span></td></tr>';
+      Object.keys(fam[f]).sort().forEach(function (k) {
+        var rows = fam[f][k];
+        var x0 = rows[0];
+        var af = x0.af;
+        var ok = rows.filter(function (x) { return !x.horsRevue; });
+        var q = af ? conseilArticle(af, ok.length ? ok : rows, f) : null;
+        var cond = af ? etat.appro.conds[af] : null;
+        var rab = af ? (etat.appro.rabArt[af] || {}) : {};
+        var toutes = ok.length && ok.every(function (x) { return a.coches[x.cle]; });
+        h += '<tr style="background:#f6f6f6;"><td>' + (ok.length ? '<input type="checkbox" data-appro-art="' + esc(ok.map(function (x) { return x.cle; }).join('§')) + '"' + (toutes ? ' checked' : '') + '>' : '') + '</td>' +
+          '<td colspan="4">' + (af ? lien('../Formulaires/article_fournisseur.php?id_article_four=' + af, 'AF. ' + af) + ' ' : '<i style="color:#B71C1C;">article non trouvé</i> ') + '<b>' + esc(x0.besoin.libelle) + '</b>' +
+          (cond && cond.taux > 1 ? ' <span style="color:#777;font-size:13px;">— acheté par ' + esc(cond.libelleAchat || cond.uniteAchat) + ' (' + esc(cond.taux) + ' ' + esc(cond.uniteGestion) + ')</span>' : '') +
+          (cond && cond.lot > 1 ? ' <span style="color:#777;font-size:13px;">— lot de ' + esc(cond.lot) + '</span>' : '') + '</td>' +
+          '<td style="white-space:nowrap;">' + (q ? esc(q.totalGestion - q.rab) + ' ' + esc(q.uniteGestion) : '') + '</td>' +
+          '<td style="white-space:nowrap;">' + (q ? '<b style="font-size:17px;">' + esc(q.achat) + ' ' + esc(q.uniteAchat || q.uniteGestion) + '</b>' +
+            (q.rab ? ' <span style="color:#777;font-size:13px;">(dont surplus ' + esc(q.rab) + ' ' + esc(q.uniteGestion) + ')</span>' : '') +
+            '<div style="font-size:13px;color:#777;">Surplus pour cet article : <input type="number" min="0" step="1" data-rab-art="' + esc(af) + '" value="' + esc(rab.val || '') + '" placeholder="défaut" style="width:70px;font-size:13px;"> ' +
+            '<select data-rabtype-art="' + esc(af) + '" style="font-size:13px;"><option value="u"' + (rab.type !== '%' ? ' selected' : '') + '>u.</option><option value="%"' + (rab.type === '%' ? ' selected' : '') + '>%</option></select></div>' : '') + '</td></tr>';
+        rows.forEach(function (x) {
+          var l = x.ligne;
+          var consEnAttente = (l.consultations || []).filter(function (c) { return !c.transformee; });
+          h += '<tr><td style="padding-left:18px;">' + (x.horsRevue ? '' : '<input type="checkbox" data-appro-coche="' + esc(x.cle) + '"' + (a.coches[x.cle] ? ' checked' : '') + '>') + '</td>' +
+            '<td style="font-size:13px;color:#555;">' + (x.besoin.sousEnsemble ? 'sous-ensemble ' + esc(x.besoin.sousEnsemble) : esc(l.repere || '')) +
+              (consEnAttente.length ? '<div style="color:#EF6C00;">consultation en cours sur l\'OF : ' + consEnAttente.map(function (c) { return 'CONS. ' + esc(c.numero); }).join(', ') + '</div>' : '') +
+              (x.horsRevue ? '<div style="color:#B71C1C;">pas de bouton Consulter / Commander pour cet article dans la revue de lancement de l\'OF (article différent ou besoin déjà traité) : à traiter dans Foxyz</div>' : '') + '</td>' +
+            '<td style="white-space:nowrap;">' + lien('../Formulaires/revue_lancement_of.php?id_of=' + l.idOf, 'OF ' + l.of) + ' — Cde ' + esc(l.commande) + '<div style="color:#999;font-size:13px;">' + esc(l.client) + '</div></td>' +
+            '<td style="white-space:nowrap;">' + esc(formatDate(l.dateClient)) + '</td>' +
+            '<td style="white-space:nowrap;">' + (x.lop ? 'LOP. ' + esc(x.lop) : '—') + (x.bes ? '<div style="color:#999;font-size:13px;">BES. ' + esc(x.bes) + '</div>' : '') + '</td>' +
+            '<td style="white-space:nowrap;">' + esc(x.qte) + ' ' + esc((cond && cond.uniteGestion) || x.besoin.unite || '') + '</td><td></td></tr>';
+        });
+      });
+    });
+    h += '</tbody></table>';
+    var defil = refs.corps.scrollTop;
+    refs.corps.innerHTML = h;
+    refs.corps.scrollTop = defil;
+  }
+
+  /** Événements de l'onglet (click et change). Renvoie true si traité. */
+  function evenementAppro(ev) {
+    if (etat.vue !== 'appro') { return false; }
+    var t = ev.target;
+    var a = etat.appro;
+    if (ev.type === 'click') {
+      var b = t.closest('[data-appro]');
+      if (b) { chargerAppro(b.getAttribute('data-appro') === 'relire'); return true; }
+      var act = t.closest('[data-appro-action]');
+      if (act) { lancerAjouts(act.getAttribute('data-appro-action'), act.getAttribute('data-famille')); return true; }
+      return !!t.closest('a') ? false : !!t.closest('input,select');
+    }
+    if (t.hasAttribute('data-appro-coche')) {
+      if (t.checked) { a.coches[t.getAttribute('data-appro-coche')] = true; } else { delete a.coches[t.getAttribute('data-appro-coche')]; }
+      rendre(); return true;
+    }
+    if (t.hasAttribute('data-appro-art')) {
+      t.getAttribute('data-appro-art').split('§').forEach(function (k) { if (t.checked) { a.coches[k] = true; } else { delete a.coches[k]; } });
+      rendre(); return true;
+    }
+    var f = t.getAttribute('data-rab-famille') || t.getAttribute('data-rabtype-famille');
+    if (f !== null) {
+      var champV = refs.corps.querySelector('[data-rab-famille="' + f.replace(/"/g, '\\"') + '"]');
+      var champT = refs.corps.querySelector('[data-rabtype-famille="' + f.replace(/"/g, '\\"') + '"]');
+      var v = champV ? nombre(champV.value) : 0;
+      if (v > 0) { reglages.rab[f] = { type: champT && champT.value === '%' ? '%' : 'u', val: v }; } else { delete reglages.rab[f]; }
+      sauverReglages(); rendre(); return true;
+    }
+    var af = t.getAttribute('data-rab-art') || t.getAttribute('data-rabtype-art');
+    if (af !== null) {
+      var cv = refs.corps.querySelector('[data-rab-art="' + af + '"]');
+      var ct = refs.corps.querySelector('[data-rabtype-art="' + af + '"]');
+      var va = cv && cv.value !== '' ? nombre(cv.value) : null;
+      if (va === null) { delete a.rabArt[af]; } else { a.rabArt[af] = { type: ct && ct.value === '%' ? '%' : 'u', val: va }; }
+      rendre(); return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- file d'ajout au panneau natif
+
+  var file = { active: false, arret: false, boite: null };
+
+  /**
+   * LES SEULS APPELS NATIFS DE L'OUTIL (exception CLAUDE.md §4). Ils ajoutent une ligne au
+   * panneau natif ouvert (POST interne de Foxyz qui renvoie le HTML de la ligne ; aucune
+   * écriture en base vérifiée sur TEMP le 04/12). Jamais d'Enregistrer.
+   */
+  function appelNatif(type, e) {
+    var fn = type === 'cons' ? window.consultation_add : window.commande_fournisseur_add;
+    if (typeof fn !== 'function') { throw new Error('fonction Foxyz introuvable (ouvrir l\'outil depuis Interfaces)'); }
+    if (type === 'cons') { fn('AF. ' + e.af, 'LOP. ' + e.lop, '', e.qteAppel); }
+    else { fn('BES. ' + e.bes, 'LOP. ' + e.lop, 'AF. ' + e.af); }
+  }
+
+  /**
+   * SEULE écriture de valeurs de champs (v1.4.4, autorisation Bastien : quantités uniquement,
+   * jamais d'enregistrement). Panneau CF natif, lignes ajoutées par l'outil seulement.
+   */
+  function saisirSurplusCF(faits, conseil) {
+    var afDuBes = {};
+    faits.forEach(function (e) { afDuBes[e.bes] = e.af; });
+    var lignes = [];
+    Array.prototype.forEach.call(document.querySelectorAll('#cadre_total_liste [id^="besoin_affectation_"]'), function (el) {
+      var m = /^besoin_affectation_(\d+)_0$/.exec(el.id);
+      if (!m || !Object.prototype.hasOwnProperty.call(afDuBes, el.value)) { return; }
+      var t = document.getElementById('total_stock_fournisseur_ligne_' + m[1]);
+      if (t) { lignes.push({ n: m[1], af: afDuBes[el.value], bes: el.value, total: t.value }); }
+    });
+    var ajouts = surplusCF(lignes, conseil);
+    ajouts.forEach(function (a) {
+      var t = document.getElementById('total_stock_fournisseur_ligne_' + a.n);
+      var q = document.getElementById('quantite_ligne_commande_fournisseur_' + a.n);
+      if (!t || !q) { return; }
+      t.value = a.total;
+      if (typeof window.modification_qte_cf === 'function') { window.modification_qte_cf(String(a.n)); }
+      var taux = nombre(t.getAttribute('taux_unite_unite_int')) || 1;
+      q.value = Math.round(a.total / taux * 1000) / 1000;
+      if (window.jQuery) { window.jQuery(q).change(); }
+      a.ok = true;
+    });
+    // v1.4.8 : affectation = quantité commandée (surplus imputé à l'affaire), sur chaque ligne ajoutée.
+    lignes.forEach(function (l) {
+      var t = document.getElementById('total_stock_fournisseur_ligne_' + l.n);
+      var affs = Array.prototype.slice.call(document.querySelectorAll('#cadre_total_liste .taux_affectation_' + l.n));
+      if (!t || !affs.length) { return; }
+      var initiaux = affs.map(function (x) { return x.getAttribute('besoin_initial') || x.value; });
+      var parts = repartirSurplus(initiaux, nombre(t.value), 1);
+      affs.forEach(function (x, i) { x.value = parts[i]; });
+    });
+    return ajouts;
+  }
+
+  /**
+   * SEUL clic du script (v1.4.5, autorisation Bastien) : bouton « Ne pas grouper » de la question
+   * du panneau CF natif. Il ajoute une ligne au panneau, sans rien enregistrer. Renvoie false si
+   * le bouton est introuvable (la question reste alors à Bastien).
+   */
+  function repondreNePasGrouper() {
+    var q = questionPanneau();
+    if (!q) { return false; }
+    var bouton = Array.prototype.filter.call(q.querySelectorAll('[onclick]'), function (b) {
+      return /Ne pas grouper/i.test(b.textContent || b.value || '');
+    })[0];
+    if (!bouton || /enregistrer/i.test(bouton.getAttribute('onclick'))) { return false; }
+    bouton.click();
+    return true;
+  }
+
+  /**
+   * Écriture de quantité, consultation (v1.4.7, autorisation Bastien) : ligne que Foxyz vient de
+   * créer à 0 après « Ne pas grouper ». Seulement si elle vaut 0. Jamais d'enregistrement.
+   */
+  function saisirQteConsultation(n, qte) {
+    var q = document.getElementById('quantite_ligne_consultation_fournisseur_' + n);
+    if (!q || nombre(q.value) !== 0 || !(nombre(qte) > 0)) { return false; }
+    q.value = nombre(qte);
+    if (window.jQuery) { window.jQuery(q).change(); }
+    return true;
+  }
+
+  /** N° (n) de la dernière ligne de consultation du panneau. */
+  function derniereLigneConsultation() {
+    var max = 0;
+    Array.prototype.forEach.call(document.querySelectorAll('#cadre_total_liste [id^="quantite_ligne_consultation_fournisseur_"]'), function (el) {
+      var n = parseInt(el.id.replace('quantite_ligne_consultation_fournisseur_', ''), 10);
+      if (n > max) { max = n; }
+    });
+    return max;
+  }
+
+  /** N° de CF le plus haut (T15, GET) ; null si illisible. */
+  async function cfMaximum() {
+    try {
+      var max = 0;
+      parserTableau(parser(await lireGET(urlTableau(15, ''))), CHAMPS_T15, 'Commandes fournisseurs').forEach(function (l) {
+        if (/^\d+$/.test(l.cf) && +l.cf > max) { max = +l.cf; }
+      });
+      return max;
+    } catch (e) { return null; }
+  }
+
+  /** Après l'enregistrement par Bastien : ouvre la (les) CF créée(s) dans un nouvel onglet. */
+  async function ouvrirCFCreee() {
+    var zone = file.boite && file.boite.querySelector('[data-r="cfcreee"]');
+    function dire(t) { if (zone) { zone.innerHTML = t; } }
+    if (file.cfMax === null || file.cfMax === undefined) { dire('N° de commande de départ inconnu : ouvre la commande depuis Foxyz.'); return; }
+    dire('Recherche de la commande créée…');
+    var nouvelles = [];
+    try {
+      parserTableau(parser(await lireGET(urlTableau(15, ''))), CHAMPS_T15, 'Commandes fournisseurs').forEach(function (l) {
+        if (/^\d+$/.test(l.cf) && +l.cf > file.cfMax && nouvelles.indexOf(+l.cf) === -1) { nouvelles.push(+l.cf); }
+      });
+    } catch (e) { dire('Liste des commandes illisible : ' + esc(e.message)); return; }
+    if (!nouvelles.length) { dire('Aucune nouvelle commande : clique d\'abord sur <b>Enregistrer</b> dans le panneau Foxyz, puis réessaie.'); return; }
+    nouvelles.sort(function (a, b) { return a - b; });
+    nouvelles.forEach(function (n) { window.open(urlOnglet('../Formulaires/commande_fournisseur_rapide.php?id_cf=' + n), '_blank', 'noopener'); });
+    dire('Ouvert : ' + nouvelles.map(function (n) { return 'CF ' + n; }).join(', ') + (nouvelles.length > 1 ? ' (plusieurs nouvelles commandes : vérifie la bonne)' : '') + '. Ajoute le transport dans la commande.');
+  }
+
+  function nbLignesPanneau(type) {
+    return document.querySelectorAll('#cadre_total_liste ' + (type === 'cons' ? '.ligne_consultation_fournisseur' : '.ligne_commande_fournisseur')).length;
+  }
+  function questionPanneau() { return document.querySelector('#cadre_total_liste .question_a_poser'); }
+
+  /** Le panneau natif n'est visible que dans le calque d'un formulaire ouvert (#cadre_total_couche). */
+  function panneauNatifVisible() {
+    var c = document.getElementById('cadre_total_couche');
+    return !!c && window.getComputedStyle(c).display !== 'none';
+  }
+
+  function attendre(cond, maxMs) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function tour() {
+        if (cond()) { resolve(true); return; }
+        if (file.arret || (maxMs && Date.now() - t0 > maxMs)) { resolve(false); return; }
+        setTimeout(tour, 300);
+      })();
+    });
+  }
+
+  function boiteFile(html) {
+    if (!file.boite) {
+      file.boite = style(document.createElement('div'), 'position:fixed;left:16px;bottom:16px;z-index:1000000;width:480px;max-height:60vh;overflow:auto;background:#fff;border:2px solid ' + COULEUR + ';border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.35);padding:10px 12px;font:14px sans-serif;color:#222;');
+      file.boite.addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-file]');
+        if (!b) { return; }
+        var a = b.getAttribute('data-file');
+        if (a === 'arreter') { file.arret = true; }
+        if (a === 'ouvrircf') { ouvrirCFCreee(); return; }
+        if (a === 'revenir' && !file.active && (nbLignesPanneau('cf') + nbLignesPanneau('cons')) > 0) {
+          if (!window.confirm('Revenir au Suivi OF annule l\'action en cours.\n\n' +
+            'Les lignes NON ENREGISTRÉES du panneau Foxyz seront abandonnées (la page est rechargée), ' +
+            'pour éviter de les mélanger avec une nouvelle action.\n' +
+            'Si tu as déjà cliqué sur Enregistrer, rien n\'est perdu.\n\nContinuer ?')) { return; }
+          try { sessionStorage.setItem(CLE_RETOUR_APPRO, JSON.stringify({ t: Date.now(), dedie: etat.ongletDedie === true })); } catch (e) { /* retour manuel */ }
+          location.reload();
+          return;
+        }
+        if (a === 'revenir' || a === 'fermer') {
+          if (a === 'revenir' && refs) { refs.fond.style.display = 'block'; }
+          if (!file.active) { file.boite.remove(); file.boite = null; }
+        }
+      });
+      document.body.appendChild(file.boite);
+    }
+    file.boite.innerHTML = '<b style="color:' + COULEUR + ';">Suivi OF — À approvisionner</b>' +
+      '<span data-file="fermer" title="Fermer cette fenêtre" style="float:right;cursor:pointer;color:#888;font-weight:bold;">✕</span><div style="margin-top:6px;">' + html + '</div>';
+  }
+
+  async function lancerAjouts(type, famille) {
+    if (file.active) { toast('Un ajout est déjà en cours.', false); return; }
+    var fam = donneesAppro()[famille] || {};
+    var items = [], conseil = {};
+    Object.keys(fam).forEach(function (k) {
+      var rows = fam[k].filter(function (x) { return etat.appro.coches[x.cle]; });
+      if (!rows.length) { return; }
+      items = items.concat(rows);
+      if (rows[0].af) { conseil[rows[0].af] = conseilArticle(rows[0].af, fam[k], famille); }
+    });
+    var etapes = etapesAppro(type, items, conseil);
+    var ignores = items.length - etapes.length;
+    if (!etapes.length) { toast(type === 'cf' ? 'Aucun besoin coché avec un n° de besoin (BES) dans la revue.' : 'Aucun besoin coché utilisable.', false); return; }
+    file.active = true; file.arret = false;
+    var nom = type === 'cons' ? 'consultation' : 'commande fournisseur';
+    var deja = nbLignesPanneau(type);
+    file.cfMax = type === 'cf' ? await cfMaximum() : null;
+    if (refs) { refs.fond.style.display = 'none'; }
+    var faits = [], erreur = '';
+    if (!panneauNatifVisible()) {
+      boiteFile('Ouverture de la revue de lancement de l\'OF ' + esc(etapes[0].of) + '…');
+      if (typeof window.ouvrir_popup_total === 'function') {
+        window.ouvrir_popup_total('../Formulaires/revue_lancement_of.php?id_of=' + etapes[0].idOf);
+      }
+      var ouvert = await attendre(function () { return panneauNatifVisible() && !!document.querySelector('#cadre_total_formulaire [id^="lolo_"]'); }, 15000);
+      if (!ouvert) { erreur = 'La revue de lancement de l\'OF ' + etapes[0].of + ' ne s\'est pas ouverte : ouvre-la dans Foxyz puis relance.'; }
+    }
+    for (var i = 0; i < etapes.length && !file.arret && !erreur; i++) {
+      var e = etapes[i];
+      boiteFile('Ajout au panneau de ' + nom + ' : <b>' + (i + 1) + ' / ' + etapes.length + '</b><br>AF. ' + esc(e.af) + ' — OF ' + esc(e.of) + ' — LOP. ' + esc(e.lop) +
+        (deja && i === 0 ? '<div style="color:#EF6C00;">Le panneau contenait déjà ' + deja + ' ligne(s) : ajout à la suite.</div>' : '') +
+        '<div style="margin-top:8px;"><button class="sof-btn" data-file="arreter">Arrêter</button></div>');
+      var avant = nbLignesPanneau(type);
+      try { appelNatif(type, e); } catch (err) { erreur = err.message; break; }
+      var reponse = await attendre(function () { return nbLignesPanneau(type) > avant || !!questionPanneau(); }, 8000);
+      if (!reponse) {
+        if (!file.arret) { erreur = 'Foxyz n\'a pas ajouté la ligne AF. ' + e.af + ' (OF ' + e.of + '). Voir son message (ex. « Aucun fournisseur n\'a les compétences pour cet achat » : articles à passer dans une autre ' + nom + ').'; }
+        break;
+      }
+      var autreRevue = type === 'cf' && !faits.some(function (x) { return x.af === e.af && x.of === e.of; });
+      if (questionPanneau() && autreRevue) {
+        boiteFile('Ligne ' + (i + 1) + ' / ' + etapes.length + ' : AF. ' + esc(e.af) + ' — OF ' + esc(e.of) + '<br>Autre revue de lancement : réponse « Ne pas grouper »…');
+        if (repondreNePasGrouper()) {
+          await attendre(function () { return !questionPanneau() && nbLignesPanneau(type) > avant; }, 8000);
+        }
+      }
+      if (questionPanneau()) {
+        try { questionPanneau().scrollIntoView({ block: 'center' }); } catch (ex) { /* affichage seulement */ }
+        boiteFile('Ligne ' + (i + 1) + ' / ' + etapes.length + ' : AF. ' + esc(e.af) + ' — OF ' + esc(e.of) + '<div style="margin:6px 0;padding:6px;background:#FFF3E0;border-radius:4px;">' +
+          (autreRevue
+            ? 'Foxyz demande s\'il faut <b>grouper</b>, et l\'outil n\'a pas pu répondre. Réponds <b>« Ne pas grouper »</b> : ce besoin vient d\'une autre revue (OF ' + esc(e.of) + '). L\'outil attend ta réponse.</div>'
+            : type === 'cf'
+              ? 'Foxyz demande s\'il faut <b>grouper</b> ce besoin (même revue de lancement). À toi de choisir dans son panneau. L\'outil attend ta réponse.</div>'
+              : 'Foxyz demande s\'il faut <b>grouper</b> ce besoin avec une ligne existante. Réponds dans son panneau (« Grouper avec la ligne n » conseillé). L\'outil attend ta réponse.</div>') +
+          '<button class="sof-btn" data-file="arreter">Arrêter</button>');
+        await attendre(function () { return !questionPanneau(); }, 0);
+        if (file.arret) { break; }
+        await attendre(function () { return nbLignesPanneau(type) > avant; }, 1500);
+        if (type === 'cons' && nbLignesPanneau(type) > avant) {
+          e.degroupee = true;
+          e.saisie = saisirQteConsultation(derniereLigneConsultation(), e.qteAppel);
+        }
+      }
+      faits.push(e);
+    }
+    var surplus = [];
+    if (type === 'cf' && faits.length && !erreur && !file.arret) {
+      try { surplus = saisirSurplusCF(faits, conseil); } catch (err) { erreur = 'Surplus non saisi : ' + err.message; }
+    }
+    var surplusAf = {}, ofDuBes = {};
+    faits.forEach(function (x) { ofDuBes[x.bes] = x.of; });
+    surplus.forEach(function (a) { if (a.ok) { (surplusAf[a.af] = surplusAf[a.af] || []).push('+' + a.ajout + ' OF ' + (ofDuBes[a.bes] || '?')); } });
+    file.active = false;
+    var premierOF = {};
+    faits.forEach(function (x) { if (!(x.af in premierOF)) { premierOF[x.af] = x.of; } });
+    var conseils = Object.keys(conseil).map(function (af) {
+      var q = conseil[af];
+      return '<li>AF. ' + esc(af) + ' : <b>' + esc(q.achat) + ' ' + esc(q.uniteAchat || q.uniteGestion) + '</b> au total' + (q.rab ? ' (dont surplus ' + esc(q.rab) + ' ' + esc(q.uniteGestion) + ')' : '') +
+        (type === 'cf' && surplusAf[af] ? ' — <span style="color:#2E7D32;">surplus saisi : ' + esc(surplusAf[af].join(', ')) + ' (' + esc(q.uniteGestion) + '), affecté à l\'affaire</span>' :
+          type === 'cf' && q.rab && premierOF[af] ? ' — ajoute le surplus sur la ligne de l\'<b>OF ' + esc(premierOF[af]) + '</b>' : '') + '</li>';
+    }).join('');
+    var saisies = faits.filter(function (x) { return x.degroupee && x.saisie; }).map(function (x) {
+      return '<li>ligne de l\'<b>OF ' + esc(x.of) + '</b> (AF. ' + esc(x.af) + ') : <b>' + esc(x.qteAppel) + '</b> saisi(s)</li>';
+    }).join('');
+    var aSaisir = faits.filter(function (x) { return x.degroupee && !x.saisie && x.qteAppel > 0; }).map(function (x) {
+      return '<li>ligne de l\'<b>OF ' + esc(x.of) + '</b> (AF. ' + esc(x.af) + ') : saisis <b>' + esc(x.qteAppel) + '</b></li>';
+    }).join('');
+    boiteFile((erreur ? '<div style="color:#B71C1C;margin-bottom:6px;">' + esc(erreur) + '</div>' : '') +
+      (saisies ? '<div style="margin:6px 0;padding:6px;background:#E8F5E9;border-radius:4px;">« Ne pas grouper » : quantités saisies par l\'outil sur les nouvelles lignes :<ul style="margin:4px 0 0 18px;padding:0;">' + saisies + '</ul></div>' : '') +
+      (aSaisir ? '<div style="margin:6px 0;padding:6px;background:#FFF3E0;border-radius:4px;">« Ne pas grouper » : Foxyz a créé ces lignes à 0. Quantité à saisir :<ul style="margin:4px 0 0 18px;padding:0;">' + aSaisir + '</ul></div>' : '') +
+      (file.arret ? '<div style="color:#EF6C00;">Arrêté.</div>' : '') +
+      '<b>' + faits.length + ' ligne(s) ajoutée(s)</b> au panneau de ' + nom + (ignores > 0 ? ' — ' + ignores + ' besoin(s) coché(s) non ajouté(s) (absents de la revue' + (type === 'cf' ? ' ou sans n° BES' : '') + ')' : '') + '.' +
+      '<div style="margin-top:6px;">' + (type === 'cf'
+        ? 'Chaque ligne reprend le besoin de son OF plus sa part du surplus (au prorata) ; l\'affectation à l\'OF égale la quantité commandée. Contrôle les quantités :'
+        : 'Quantités conseillées (total de l\'article, surplus réparti au prorata des besoins) :') + '<ul style="margin:4px 0 4px 18px;padding:0;">' + conseils + '</ul></div>' +
+      '<div style="color:#555;">Vérifie le panneau, choisis le fournisseur, puis <b>Enregistrer</b> (c\'est toi qui enregistres). Ensuite « Actualiser » le Suivi OF.</div>' +
+      (type === 'cf' && faits.length ? '<div style="margin-top:8px;"><button class="sof-btn" data-file="ouvrircf">J\'ai enregistré : ouvrir la commande ↗</button> <span style="color:#555;">(pour ajouter le transport)</span><div data-r="cfcreee" style="margin-top:4px;color:#555;"></div></div>' : '') +
+      '<div style="margin-top:8px;"><button class="sof-btn" data-file="revenir">Revenir au Suivi OF</button></div>');
+  }
+
   /** Vue « CF non rattachées ». */
   function rendreCF() {
     var rq = etat.recherche.trim().toLowerCase();
@@ -2629,6 +3456,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.3.17');
+    console.log('[Foxyz-suivi-of] pret v1.4.9');
   });
 })();
