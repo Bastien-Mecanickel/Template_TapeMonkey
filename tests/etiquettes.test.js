@@ -27,6 +27,11 @@ t('pluriel : gommes -> gomme, seulement le 1er mot (+ adjectif)', function () {
 t('Etude et realisation', function () { eq(L.designationPropre('Etude et Réalisation d\'un jeu de mors'), 'JEU DE MORS'); });
 t('1re ligne non vide', function () { eq(L.designationPropre('\n\nRéalisation d\'un godet\nMatière : PU 60'), 'GODET'); });
 t('vide', function () { eq(L.designationPropre(''), ''); });
+t('commentaire qui commence par Ref MECANICKEL : pas de designation', function () {
+  eq(L.designationPropre('Réf MECANICKEL : D-039-01'), '');
+  eq(L.designationPropre('Réf MECANICKEL : B-082-02\nRéalisation d\'une gomme'), 'GOMME');
+  eq(L.designationPropre('Matière : PU 80 shr A\nRéalisation d\'un mors'), 'MORS');
+});
 
 // --- durete ---
 t('PU 80 shr A', function () { eq(L.dureteMatiere('Matière : PU 80 shr A ( Noir )'), 'PU 80 SHR A'); });
