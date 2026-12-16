@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.1
+// @version      0.3
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,12 +14,18 @@
 
 /*
   CHANGELOG
+  0.3 (2026-12-16) Ref MECANICKEL : le commentaire prime TOUJOURS sur l'en-tete (l'en-tete est souvent le
+      n° de projet, pas le repere exact). En-tete utilisee seulement pour un article (ART.) sans ref dans le
+      commentaire, avec alerte. Plus d'alerte de conflit en-tete / commentaire.
+  0.2 (2026-12-16) Format de page = 4 x 2,125 pouces (101,6 x 54 mm), la taille exacte du papier DYMO
+      « 30857 Name Badge Label » (54 x 101 mm). Avec 101 x 54 mm, Chrome choisissait « 30364 »
+      (59 mm de large) et le contenu etait decale d'environ 5 mm (logo coupe).
   0.1 (2026-12-16) Premiere version : liste des OF clotures (derniers OF), selection, apercu
       modifiable, impression navigateur 101 x 54 mm. LECTURE SEULE : uniquement des GET
       (liste commandes T9, revue de lancement d'OF, fiche commande). Aucune ecriture dans Foxyz.
 
   Donnees de l'etiquette (voir CAHIER_DES_CHARGES.md du dossier de l'outil) :
-    - Ref MECANICKEL : repere (REP.) => "Ref MECANICKEL : X" du commentaire ; article (ART.) => ref de l'en-tete.
+    - Ref MECANICKEL : commentaire ("Ref MECANICKEL : X") en priorite ; sinon en-tete pour un article (ART.).
     - Ref CLIENT : champ ref_client_ligne, sinon commentaire ; conflit signale.
     - Designation : 1re ligne du commentaire nettoyee, singulier, MAJUSCULES, + durete si PU.
     - Quantite : quantite de la ligne de commande. N° commande client : "Reference de la commande".
@@ -170,15 +176,17 @@
     var comm = ligne.commentaire || '';
     var refComm = refMecanickelCommentaire(comm);
     var refEntete = refIndusEntete(ligne.refArticleBrut);
-    var refMeca = '';
-    if (type === 'REP') {
-      refMeca = refComm;
-      if (!refMeca) { alertes.push('Ref MECANICKEL introuvable dans le commentaire (indus de l\'en-tete : ' + (refEntete || '?') + ').'); }
-    } else {
-      refMeca = refEntete;
-      if (!refMeca) { alertes.push('Ref de l\'indus introuvable dans l\'en-tete de la ligne.'); }
-      else if (refComm && normaliserRef(refComm) !== normaliserRef(refEntete)) {
-        alertes.push('Ref MECANICKEL : en-tete ' + refEntete + ' / commentaire ' + refComm + ' (en-tete retenue).');
+    // Le commentaire prime toujours (plus precis que l'en-tete, souvent le n° de projet).
+    // Repli sur l'en-tete seulement pour un article (ART.), avec alerte ; pour un repere (REP.) : vide + alerte.
+    var refMeca = refComm;
+    if (!refMeca) {
+      if (type === 'REP') {
+        alertes.push('Ref MECANICKEL introuvable dans le commentaire (indus de l\'en-tete : ' + (refEntete || '?') + ').');
+      } else if (refEntete) {
+        refMeca = refEntete;
+        alertes.push('Ref MECANICKEL absente du commentaire : ref de l\'en-tete utilisee (' + refEntete + ').');
+      } else {
+        alertes.push('Ref MECANICKEL introuvable (commentaire et en-tete).');
       }
     }
     var rcChamp = String(ligne.refClientLigne || '').trim();
@@ -520,7 +528,7 @@
     var h = '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour a la liste</button>' +
       '<label><input type="checkbox" id="fe-pivot"> Etiquette en portrait (pivoter de 90°) si le pilote l\'impose</label>' +
       '<button class="fe-btn" id="fe-imprimer">Imprimer ' + etat.etiquettes.length + ' etiquette(s)</button></div>' +
-      '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Choisir le papier 54 x 101 mm dans la boite d\'impression (DYMO LabelWriter 550).</p>';
+      '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression, taille du papier : « 30857 Name Badge Label » (54 x 101 mm), pas « 30364 ».</p>';
     etat.etiquettes.forEach(function (e, i) {
       h += '<div class="fe-carte" data-i="' + i + '"><b>OF ' + e.of + ' — commande ' + e.cmde + '</b>';
       e.alertes.forEach(function (a) { h += '<div class="fe-alerte">' + esc(a) + '</div>'; });
@@ -564,13 +572,13 @@
   }
 
   function documentImpression(etiquettes, pivot) {
-    var page = pivot ? '54mm 101mm' : '101mm 54mm';
+    var page = pivot ? '2.125in 4in' : '4in 2.125in';
     var css = '@page{size:' + page + ';margin:0}html,body{margin:0;padding:0;background:#fff}' +
-      '.et{width:101mm;height:54mm;box-sizing:border-box;page-break-after:always;overflow:hidden;position:relative;font-family:Arial,Helvetica,sans-serif;color:#000}' +
+      '.et{width:4in;height:2.125in;box-sizing:border-box;page-break-after:always;overflow:hidden;position:relative;font-family:Arial,Helvetica,sans-serif;color:#000}' +
       '.et:last-child{page-break-after:auto}' +
-      '.et .in{box-sizing:border-box;width:101mm;height:54mm;padding:2.5mm 4mm}' +
-      '.et.rot{width:54mm;height:101mm}' +
-      '.et.rot .in{position:absolute;top:0;left:54mm;transform-origin:top left;transform:rotate(90deg)}' +
+      '.et .in{box-sizing:border-box;width:4in;height:2.125in;padding:2.5mm 4mm}' +
+      '.et.rot{width:2.125in;height:4in}' +
+      '.et.rot .in{position:absolute;top:0;left:2.125in;transform-origin:top left;transform:rotate(90deg)}' +
       '.logo{display:block;margin:0 auto 1.5mm;width:52mm;height:auto;image-rendering:auto}' +
       'table{border-collapse:collapse;width:100%}' +
       'td{padding:0.3mm 0;vertical-align:top}' +
