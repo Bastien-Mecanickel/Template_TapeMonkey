@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.3
+// @version      0.4
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,6 +14,9 @@
 
 /*
   CHANGELOG
+  0.4 (2026-12-16) Calage d'impression par PC : decalage horizontal / vertical en mm (memorise dans le
+      navigateur, cle fe_calage_v1) + etiquette de calibrage (cadre et regle en mm) pour regler le decalage
+      constate a l'impression sur la LabelWriter, quel que soit le papier choisi dans la boite d'impression.
   0.3 (2026-12-16) Ref MECANICKEL : le commentaire prime TOUJOURS sur l'en-tete (l'en-tete est souvent le
       n° de projet, pas le repere exact). En-tete utilisee seulement pour un article (ART.) sans ref dans le
       commentaire, avec alerte. Plus d'alerte de conflit en-tete / commentaire.
@@ -313,8 +316,32 @@
     etiquettes: []
   };
   var panneau = null;
+  var CLE_CALAGE = 'fe_calage_v1'; // reglage propre a chaque PC / navigateur : {dx, dy} en mm
+
+  function lireCalage() {
+    var r = { dx: 0, dy: 0 };
+    try {
+      var o = JSON.parse(localStorage.getItem(CLE_CALAGE) || '{}');
+      if (isFinite(o.dx)) { r.dx = Number(o.dx); }
+      if (isFinite(o.dy)) { r.dy = Number(o.dy); }
+    } catch (e) { /* reglage illisible : on repart de 0 */ }
+    return r;
+  }
+
+  function ecrireCalage(c) {
+    try { localStorage.setItem(CLE_CALAGE, JSON.stringify(c)); } catch (e) { console.warn('[Foxyz-etiquettes] calage non memorise'); }
+  }
+
+  function calageDepuisChamps() {
+    var dx = parseFloat(String(val('fe-dx')).replace(',', '.'));
+    var dy = parseFloat(String(val('fe-dy')).replace(',', '.'));
+    var c = { dx: isFinite(dx) ? dx : 0, dy: isFinite(dy) ? dy : 0 };
+    ecrireCalage(c);
+    return c;
+  }
 
   function el(id) { return panneau ? panneau.querySelector('#' + id) : null; }
+  function val(id) { var e = el(id); return e ? e.value : ''; }
   function esc(s) {
     return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
@@ -525,10 +552,15 @@
 
   function ecranApercu() {
     var c = el('fe-corps');
+    var cal = lireCalage();
     var h = '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour a la liste</button>' +
       '<label><input type="checkbox" id="fe-pivot"> Etiquette en portrait (pivoter de 90°) si le pilote l\'impose</label>' +
       '<button class="fe-btn" id="fe-imprimer">Imprimer ' + etat.etiquettes.length + ' etiquette(s)</button></div>' +
-      '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression, taille du papier : « 30857 Name Badge Label » (54 x 101 mm), pas « 30364 ».</p>';
+      '<div class="fe-barre" style="font-size:12px">Calage d\'impression de ce PC (mm) : ' +
+      '<label>horizontal (+ = vers la droite) <input id="fe-dx" type="number" step="0.5" style="width:70px" value="' + cal.dx + '"></label>' +
+      '<label>vertical (+ = vers le bas) <input id="fe-dy" type="number" step="0.5" style="width:70px" value="' + cal.dy + '"></label>' +
+      '<button class="fe-btn sec" id="fe-calibrer">Imprimer un calibrage</button></div>' +
+      '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression : papier « 99014 Shipping » ou « 30857 Badge Label » (54 x 101 mm), echelle 100 %, marges par defaut. Si l\'impression est decalee, regle le calage ci-dessous avec le calibrage.</p>';
     etat.etiquettes.forEach(function (e, i) {
       h += '<div class="fe-carte" data-i="' + i + '"><b>OF ' + e.of + ' — commande ' + e.cmde + '</b>';
       e.alertes.forEach(function (a) { h += '<div class="fe-alerte">' + esc(a) + '</div>'; });
@@ -541,6 +573,8 @@
     c.innerHTML = h;
     el('fe-retour').addEventListener('click', ecranListe);
     el('fe-imprimer').addEventListener('click', imprimer);
+    el('fe-calibrer').addEventListener('click', imprimerCalibrage);
+    ['fe-dx', 'fe-dy'].forEach(function (id) { el(id).addEventListener('change', calageDepuisChamps); });
   }
 
   function lireApercu() {
@@ -559,7 +593,7 @@
     return n <= 40 ? 9.5 : (n <= 75 ? 8.5 : 7.5);
   }
 
-  function htmlEtiquette(e, pivot) {
+  function htmlEtiquette(e, pivot, cal) {
     var lignes = '';
     CHAMPS_ETIQUETTE.forEach(function (ch) {
       var k = ch[0];
@@ -568,10 +602,31 @@
       lignes += '<tr' + sep + '><td class="l">' + esc(ch[1]) + ' :</td><td class="v"' + style + '>' + esc(e[k]) + '</td></tr>';
     });
     var interieur = '<img class="logo" src="data:image/jpeg;base64,' + LOGO_B64 + '"><table>' + lignes + '</table>';
-    return '<section class="et' + (pivot ? ' rot' : '') + '"><div class="in">' + interieur + '</div></section>';
+    return sectionEtiquette(interieur, pivot, cal);
   }
 
-  function documentImpression(etiquettes, pivot) {
+  // Une page = une etiquette ; le calage (dx, dy en mm) decale tout le contenu dans le repere de l'etiquette.
+  function sectionEtiquette(interieur, pivot, cal, sansMarge) {
+    return '<section class="et' + (pivot ? ' rot' : '') + (sansMarge ? ' nm' : '') + '"><div class="in"><div class="c" style="transform:translate(' + cal.dx + 'mm,' + cal.dy + 'mm)">' + interieur + '</div></div></section>';
+  }
+
+  // Etiquette de calibrage : cadre a la taille exacte du papier + regle en mm (graduations de 5 en 5, chiffres tous les 10).
+  function htmlCalibrage(pivot, cal) {
+    var h = '<div class="cad"></div>';
+    var i;
+    for (i = 0; i <= 100; i += 5) {
+      h += '<div class="tx" style="left:' + i + 'mm;height:' + (i % 10 === 0 ? 4 : 2) + 'mm"></div>';
+      if (i % 10 === 0) { h += '<div class="nx" style="left:' + (i + 0.6) + 'mm">' + i + '</div>'; }
+    }
+    for (i = 0; i <= 50; i += 5) {
+      h += '<div class="ty" style="top:' + i + 'mm;width:' + (i % 10 === 0 ? 4 : 2) + 'mm"></div>';
+      if (i % 10 === 0 && i > 0) { h += '<div class="ny" style="top:' + (i + 0.4) + 'mm">' + i + '</div>'; }
+    }
+    h += '<div class="ct">CALIBRAGE - calage horizontal ' + cal.dx + ' / vertical ' + cal.dy + ' mm<br>Regle en mm depuis le haut et la gauche de l\'etiquette</div>';
+    return sectionEtiquette(h, pivot, cal, true);
+  }
+
+  function documentImpression(etiquettes, pivot, cal, calibrage) {
     var page = pivot ? '2.125in 4in' : '4in 2.125in';
     var css = '@page{size:' + page + ';margin:0}html,body{margin:0;padding:0;background:#fff}' +
       '.et{width:4in;height:2.125in;box-sizing:border-box;page-break-after:always;overflow:hidden;position:relative;font-family:Arial,Helvetica,sans-serif;color:#000}' +
@@ -584,14 +639,25 @@
       'td{padding:0.3mm 0;vertical-align:top}' +
       'td.l{text-align:right;width:38%;padding-right:2mm;font-size:9pt;white-space:nowrap}' +
       'td.v{text-align:left;font-size:9.5pt}' +
-      'tr.sp td{padding-top:2mm}';
+      'tr.sp td{padding-top:2mm}' +
+      '.et .c{position:relative;width:100%;height:100%}' +
+      '.et.nm .in{padding:0}' +
+      '.cad{position:absolute;left:0;top:0;width:4in;height:2.125in;border:0.3mm solid #000;box-sizing:border-box}' +
+      '.tx{position:absolute;top:0;width:0;border-left:0.2mm solid #000}' +
+      '.ty{position:absolute;left:0;height:0;border-top:0.2mm solid #000}' +
+      '.nx{position:absolute;top:4.2mm;font-size:6pt}.ny{position:absolute;left:4.2mm;font-size:6pt}' +
+      '.ct{position:absolute;left:14mm;top:20mm;font-size:7pt}';
     return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Etiquettes</title><style>' + css + '</style></head><body>' +
-      etiquettes.map(function (e) { return htmlEtiquette(e, pivot); }).join('') + '</body></html>';
+      (calibrage ? htmlCalibrage(pivot, cal) : etiquettes.map(function (e) { return htmlEtiquette(e, pivot, cal); }).join('')) + '</body></html>';
   }
 
-  function imprimer() {
+  function imprimer() { lancerImpression(false); }
+  function imprimerCalibrage() { lancerImpression(true); }
+
+  function lancerImpression(calibrage) {
     var etiquettes = lireApercu();
     var pivot = !!(el('fe-pivot') && el('fe-pivot').checked);
+    var cal = calageDepuisChamps();
     var ancien = document.getElementById('fe-iframe');
     if (ancien) { ancien.parentNode.removeChild(ancien); }
     var f = document.createElement('iframe');
@@ -600,7 +666,7 @@
     document.body.appendChild(f);
     var d = f.contentWindow.document;
     d.open();
-    d.write(documentImpression(etiquettes, pivot));
+    d.write(documentImpression(etiquettes, pivot, cal, calibrage));
     d.close();
     var img = d.querySelectorAll('img');
     var attente = [].slice.call(img).map(function (i) { return i.complete ? Promise.resolve() : new Promise(function (r) { i.onload = r; i.onerror = r; }); });
