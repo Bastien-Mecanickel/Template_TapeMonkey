@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.4
+// @version      0.5
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,6 +14,12 @@
 
 /*
   CHANGELOG
+  0.5 (2026-12-16) Bouton « Tout deselectionner » ; fermer l'outil reinitialise tout (selection, listes) ;
+      recherche corrigee (la recherche, le nombre d'OF et la case « non clotures » sont memorises au clic sur
+      Charger : « Controler les N OF suivants » et « Retour » ne les perdent plus ; un nombre <= 5 chiffres est
+      cherche en exact sur N° OF / N° commande) ; message de resultat (masques / restants) ; calage valide =>
+      masque (lien « modifier ») ; designation : lignes « Ref... », « Matiere... » ignorees (OF dont le commentaire
+      commence par « Ref MECANICKEL » : designation vide + alerte au lieu de recopier la ref).
   0.4 (2026-12-16) Calage d'impression par PC : decalage horizontal / vertical en mm (memorise dans le
       navigateur, cle fe_calage_v1) + etiquette de calibrage (cadre et regle en mm) pour regler le decalage
       constate a l'impression sur la LabelWriter, quel que soit le papier choisi dans la boite d'impression.
@@ -52,11 +58,14 @@
   var MOTS_OUTILS = ['de', 'du', 'des', 'd', 'pour', 'a', 'à', 'en', 'avec', 'et', 'sur', 'sous', 'par', 'la', 'le', 'les', 'l'];
   var RE_REF = '[A-Z]{1,2}-\\d{2,4}(?:-\\d{1,4})*';
 
+  // 1re ligne de texte du commentaire qui decrit la piece : on saute les lignes vides et les lignes de
+  // metadonnees (« Ref MECANICKEL : ... », « Matiere : ... », « Materiau : ... »).
   function premiereLigne(c) {
     var lignes = String(c || '').split(/\r?\n/);
     for (var i = 0; i < lignes.length; i++) {
       var t = lignes[i].trim();
-      if (t) { return t; }
+      if (!t || /^(?:r[eèé]f\b|mati[eè]re\b|mat[eé]riau\b)/i.test(t)) { continue; }
+      return t;
     }
     return '';
   }
@@ -313,17 +322,27 @@
     selection: {},     // idOf -> true
     forces: {},        // idOf -> true (non cloture etiquete quand meme)
     cmdes: {},         // idCmde -> {refCmdClient, lignes}
-    etiquettes: []
+    etiquettes: [],
+    q: '',             // recherche memorisee au clic sur Charger
+    n: NB_OF_DEFAUT,   // nombre d'OF controles par lot (memorise au clic sur Charger)
+    nc: false          // inclure les OF non clotures
   };
+
+  // Remise a zero complete (fermeture de l'outil) : plus aucune selection ni liste en memoire.
+  function reinitialiser() {
+    etat.t9 = null; etat.statuts = {}; etat.nbAffiches = 0; etat.selection = {}; etat.forces = {};
+    etat.cmdes = {}; etat.etiquettes = []; etat.q = ''; etat.n = NB_OF_DEFAUT; etat.nc = false;
+  }
   var panneau = null;
   var CLE_CALAGE = 'fe_calage_v1'; // reglage propre a chaque PC / navigateur : {dx, dy} en mm
 
   function lireCalage() {
-    var r = { dx: 0, dy: 0 };
+    var r = { dx: 0, dy: 0, valide: false };
     try {
       var o = JSON.parse(localStorage.getItem(CLE_CALAGE) || '{}');
       if (isFinite(o.dx)) { r.dx = Number(o.dx); }
       if (isFinite(o.dy)) { r.dy = Number(o.dy); }
+      r.valide = o.valide === true;
     } catch (e) { /* reglage illisible : on repart de 0 */ }
     return r;
   }
@@ -333,9 +352,10 @@
   }
 
   function calageDepuisChamps() {
+    if (!el('fe-dx')) { return lireCalage(); } // champs masques (calage valide) : on garde le reglage memorise
     var dx = parseFloat(String(val('fe-dx')).replace(',', '.'));
     var dy = parseFloat(String(val('fe-dy')).replace(',', '.'));
-    var c = { dx: isFinite(dx) ? dx : 0, dy: isFinite(dy) ? dy : 0 };
+    var c = { dx: isFinite(dx) ? dx : 0, dy: isFinite(dy) ? dy : 0, valide: lireCalage().valide };
     ecrireCalage(c);
     return c;
   }
@@ -367,16 +387,19 @@
   }
 
   function candidats() {
-    var q = (el('fe-q') ? el('fe-q').value : '').toLowerCase().split(/\s+/).filter(Boolean);
+    var q = etat.q.toLowerCase().split(/\s+/).filter(Boolean);
     return (etat.t9 || []).filter(function (o) {
       var h = (o.of + ' ' + o.cmde + ' ' + o.client + ' ' + o.indus + ' ' + o.repere + ' ' + o.refCmd).toLowerCase();
-      return q.every(function (mot) { return h.indexOf(mot) >= 0; });
+      return q.every(function (mot) {
+        // un nombre de 5 chiffres ou moins = N° d'OF ou de commande EXACT (evite que « 50 » remonte 150, 250, 500...)
+        if (/^\d{1,5}$/.test(mot)) { var nb = parseInt(mot, 10); return o.of === nb || o.cmde === nb; }
+        return h.indexOf(mot) >= 0;
+      });
     }).sort(function (a, b) { return b.of - a.of; });
   }
 
   function nbParLot() {
-    var n = parseInt(el('fe-n') ? el('fe-n').value : '', 10);
-    return n > 0 ? n : NB_OF_DEFAUT;
+    return etat.n > 0 ? etat.n : NB_OF_DEFAUT;
   }
 
   function message(txt, erreur) {
@@ -385,6 +408,11 @@
   }
 
   function chargerListe(depuisDebut) {
+    if (depuisDebut) {
+      etat.q = val('fe-q');
+      var n = parseInt(val('fe-n'), 10);
+      etat.n = n > 0 ? n : NB_OF_DEFAUT;
+    }
     message('Lecture de la liste des commandes...');
     chargerT9().then(function () {
       if (depuisDebut) { etat.nbAffiches = 0; }
@@ -393,8 +421,11 @@
       etat.nbAffiches += lot.length;
       return pool(lot, chargerStatut, MAX_PARALLELE, function (f, t) { message('Controle de la cloture des OF : ' + f + ' / ' + t); });
     }).then(function () {
-      message('');
       rendreListe();
+      var controles = candidats().slice(0, etat.nbAffiches);
+      var masques = controles.filter(function (o) { var st = etat.statuts[o.of]; return st && st.cloture !== true; }).length;
+      var reste = candidats().length - etat.nbAffiches;
+      message(visibles().length + ' OF affiches' + (!etat.nc && masques ? ' — ' + masques + ' non cloturés masqués (cocher « Inclure les OF non cloturés »)' : '') + (reste > 0 ? ' — ' + reste + ' OF restants a controler' : ' — recherche terminee') + '.');
     }).catch(function (e) { message(e.message, true); });
   }
 
@@ -440,9 +471,9 @@
     var c = el('fe-corps');
     c.innerHTML =
       '<div class="fe-barre">' +
-      '<input id="fe-q" type="search" placeholder="N° OF, N° commande, client, reference..." style="width:300px">' +
-      '<label>OF a controler : <input id="fe-n" type="number" min="5" max="200" value="' + NB_OF_DEFAUT + '" style="width:60px"></label>' +
-      '<label><input id="fe-nc" type="checkbox"> Inclure les OF non cloturés</label>' +
+      '<input id="fe-q" type="search" placeholder="N° OF, N° commande, client, reference..." style="width:300px" value="' + esc(etat.q) + '">' +
+      '<label>OF a controler : <input id="fe-n" type="number" min="5" max="200" value="' + etat.n + '" style="width:60px"></label>' +
+      '<label><input id="fe-nc" type="checkbox"' + (etat.nc ? ' checked' : '') + '> Inclure les OF non cloturés</label>' +
       '<button class="fe-btn" id="fe-charger">Charger</button>' +
       '</div>' +
       '<div id="fe-msg" style="min-height:18px;font-size:12px;color:#555"></div>' +
@@ -450,12 +481,12 @@
       '<div id="fe-pied"></div>';
     el('fe-charger').addEventListener('click', function () { chargerListe(true); });
     el('fe-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { chargerListe(true); } });
-    el('fe-nc').addEventListener('change', rendreListe);
+    el('fe-nc').addEventListener('change', function () { etat.nc = el('fe-nc').checked; rendreListe(); });
     if (etat.t9 && etat.nbAffiches) { rendreListe(); }
   }
 
   function visibles() {
-    var inclureNC = el('fe-nc') && el('fe-nc').checked;
+    var inclureNC = etat.nc;
     var cand = candidats().slice(0, etat.nbAffiches);
     return cand.filter(function (o) {
       var s = etat.statuts[o.of];
@@ -493,11 +524,14 @@
     var p = el('fe-pied');
     if (!p) { return; }
     var n = Object.keys(etat.selection).length;
+    var reste = etat.t9 ? candidats().length - etat.nbAffiches : 0;
     p.innerHTML = '<div class="fe-barre">' +
-      '<button class="fe-btn sec" id="fe-plus">Controler les ' + nbParLot() + ' OF suivants</button>' +
+      (reste > 0 ? '<button class="fe-btn sec" id="fe-plus">Controler les ' + Math.min(nbParLot(), reste) + ' OF suivants (' + reste + ' restants)</button>' : '') +
+      '<button class="fe-btn sec" id="fe-vider"' + (n ? '' : ' disabled') + '>Tout deselectionner</button>' +
       '<button class="fe-btn" id="fe-prep"' + (n ? '' : ' disabled') + '>Preparer ' + n + ' etiquette(s)</button>' +
       '</div><div id="fe-alerte"></div>';
-    el('fe-plus').addEventListener('click', function () { chargerListe(false); });
+    if (el('fe-plus')) { el('fe-plus').addEventListener('click', function () { chargerListe(false); }); }
+    el('fe-vider').addEventListener('click', function () { etat.selection = {}; etat.forces = {}; rendreListe(); });
     el('fe-prep').addEventListener('click', preparer);
   }
 
@@ -552,15 +586,11 @@
 
   function ecranApercu() {
     var c = el('fe-corps');
-    var cal = lireCalage();
     var h = '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour a la liste</button>' +
       '<label><input type="checkbox" id="fe-pivot"> Etiquette en portrait (pivoter de 90°) si le pilote l\'impose</label>' +
       '<button class="fe-btn" id="fe-imprimer">Imprimer ' + etat.etiquettes.length + ' etiquette(s)</button></div>' +
-      '<div class="fe-barre" style="font-size:12px">Calage d\'impression de ce PC (mm) : ' +
-      '<label>horizontal (+ = vers la droite) <input id="fe-dx" type="number" step="0.5" style="width:70px" value="' + cal.dx + '"></label>' +
-      '<label>vertical (+ = vers le bas) <input id="fe-dy" type="number" step="0.5" style="width:70px" value="' + cal.dy + '"></label>' +
-      '<button class="fe-btn sec" id="fe-calibrer">Imprimer un calibrage</button></div>' +
-      '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression : papier « 99014 Shipping » ou « 30857 Badge Label » (54 x 101 mm), echelle 100 %, marges par defaut. Si l\'impression est decalee, regle le calage ci-dessous avec le calibrage.</p>';
+      '<div id="fe-calage-zone"></div>' +
+      '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression : papier « 30323 Shipping » (54 x 101 mm), echelle 100 %. Si l\'impression est decalee, regle le calage avec le calibrage.</p>';
     etat.etiquettes.forEach(function (e, i) {
       h += '<div class="fe-carte" data-i="' + i + '"><b>OF ' + e.of + ' — commande ' + e.cmde + '</b>';
       e.alertes.forEach(function (a) { h += '<div class="fe-alerte">' + esc(a) + '</div>'; });
@@ -573,8 +603,36 @@
     c.innerHTML = h;
     el('fe-retour').addEventListener('click', ecranListe);
     el('fe-imprimer').addEventListener('click', imprimer);
+    rendreCalage();
+  }
+
+  // Zone de calage : reglages visibles tant que le calage n'est pas valide ; ensuite une simple ligne + lien « modifier »
+  // (evite les modifications involontaires).
+  function rendreCalage() {
+    var z = el('fe-calage-zone');
+    if (!z) { return; }
+    var cal = lireCalage();
+    if (cal.valide) {
+      z.innerHTML = '<div class="fe-barre" style="font-size:12px;color:#555">Calage de ce PC : horizontal ' + cal.dx + ' mm / vertical ' + cal.dy + ' mm (valide) — <a href="#" id="fe-modifier-calage">modifier</a></div>';
+      el('fe-modifier-calage').addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ecrireCalage({ dx: cal.dx, dy: cal.dy, valide: false });
+        rendreCalage();
+      });
+      return;
+    }
+    z.innerHTML = '<div class="fe-barre" style="font-size:12px">Calage d\'impression de ce PC (mm) : ' +
+      '<label>horizontal (+ = vers la droite) <input id="fe-dx" type="number" step="0.5" style="width:70px" value="' + cal.dx + '"></label>' +
+      '<label>vertical (+ = vers le bas) <input id="fe-dy" type="number" step="0.5" style="width:70px" value="' + cal.dy + '"></label>' +
+      '<button class="fe-btn sec" id="fe-calibrer">Imprimer un calibrage</button>' +
+      '<button class="fe-btn" id="fe-valider-calage">Valider le calage</button></div>';
     el('fe-calibrer').addEventListener('click', imprimerCalibrage);
     ['fe-dx', 'fe-dy'].forEach(function (id) { el(id).addEventListener('change', calageDepuisChamps); });
+    el('fe-valider-calage').addEventListener('click', function () {
+      var c = calageDepuisChamps();
+      ecrireCalage({ dx: c.dx, dy: c.dy, valide: true });
+      rendreCalage();
+    });
   }
 
   function lireApercu() {
@@ -677,12 +735,15 @@
   }
 
   function ouvrirPanneau() {
-    if (panneau && document.body.contains(panneau)) { panneau.style.display = 'block'; return; }
+    if (panneau && document.body.contains(panneau)) { return; }
     construirePanneau();
   }
 
+  // Fermer l'outil = tout remettre a zero (selection, listes, apercu) ; le calage de ce PC est conserve.
   function fermerPanneau() {
-    if (panneau) { panneau.style.display = 'none'; }
+    reinitialiser();
+    if (panneau && panneau.parentNode) { panneau.parentNode.removeChild(panneau); }
+    panneau = null;
   }
 
   // =========================================================================
