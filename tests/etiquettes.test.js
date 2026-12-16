@@ -77,18 +77,26 @@ t('etiquette ART : ref en-tete', function () {
     commentaire: 'Réalisation d\'une gomme de vissage Ø40 pour tête 3 pétales\nMatériau : PU 60 shr A ( Rouge )\nRèf MECANICKEL : D-640-01' }, { refCmdClient: 'X1', dateTxt: 'd' });
   eq(e.refMeca, 'D-640-01'); eq(e.designation, 'GOMME DE VISSAGE Ø40 POUR TÊTE 3 PÉTALES - PU 60 SHR A'); eq(e.alertes.length, 0);
 });
+t('ART : le commentaire prime sur l\'en-tete (en-tete = n° de projet)', function () {
+  var e = L.construireEtiquette({ refArticleBrut: 'ART. 641 : F-641 Indice A (GOMME)', quantite: 16, commentaire: 'Réalisation de 16 gommes de bloqueurs\nRèf MECANICKEL : F-641-01' }, { refCmdClient: 'X', dateTxt: 'd' });
+  eq(e.refMeca, 'F-641-01'); eq(e.alertes.length, 0);
+});
+t('ART sans ref dans le commentaire : en-tete + alerte', function () {
+  var e = L.construireEtiquette({ refArticleBrut: 'ART. 641 : F-641 Indice A (GOMME)', quantite: 1, commentaire: 'Réalisation d\'une gomme' }, { refCmdClient: 'X', dateTxt: 'd' });
+  eq(e.refMeca, 'F-641'); assert(e.alertes.length === 1);
+});
 t('REP sans ref dans le commentaire : vide + alerte', function () {
   var e = L.construireEtiquette({ refArticleBrut: 'REP. 1-1 : X (F-345 Indice A)', quantite: 1, commentaire: 'Réalisation d\'un godet' }, { refCmdClient: 'X', dateTxt: 'd' });
   eq(e.refMeca, ''); assert(e.alertes.some(function (m) { return /introuvable/.test(m); }));
 });
 t('ref client : champ prioritaire, conflit signale', function () {
-  var e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '123', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999' }, { refCmdClient: 'X', dateTxt: 'd' });
+  var e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '123', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999\nRèf MECANICKEL : A-100-01' }, { refCmdClient: 'X', dateTxt: 'd' });
   eq(e.refClient, '123'); assert(e.alertes.some(function (m) { return /conflit/.test(m); }));
 });
 t('ref client : commentaire si champ vide, pas de conflit si identiques', function () {
-  var e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999' }, { refCmdClient: 'X', dateTxt: 'd' });
+  var e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999\nRèf MECANICKEL : A-100-01' }, { refCmdClient: 'X', dateTxt: 'd' });
   eq(e.refClient, '999'); eq(e.alertes.length, 0);
-  e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '999', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999' }, { refCmdClient: 'X', dateTxt: 'd' });
+  e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '999', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999\nRèf MECANICKEL : A-100-01' }, { refCmdClient: 'X', dateTxt: 'd' });
   eq(e.alertes.length, 0);
 });
 t('date FR', function () { eq(L.formatDateFR(new Date(2026, 11, 5)), '05/12/2026'); });
