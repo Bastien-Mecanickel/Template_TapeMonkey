@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.10
+// @version      0.11
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,6 +14,9 @@
 
 /*
   CHANGELOG
+  0.11 (2026-12-21) Plus de case « inclure les OF non clotures » : la liste montre les 40 derniers OF (avec leur statut) ;
+      autre chose = recherche. « OF a afficher » (dans « Options »). Parcours en 3 etapes, boutons reformules
+      (« Voir les etiquettes »), « Tout cocher », aide sous la liste.
   0.10 (2026-12-21) Ergonomie : (1) une recherche saisie affiche TOUS les OF correspondants (clotures ou non, badge de statut) ;
       la case « non clotures » ne joue que sans recherche ; (2) messages en francais simple ; (3) bouton « Rechercher »
       (grise pendant la lecture) ; (4) la liste se remplit a l'ouverture (derniers OF clotures).
@@ -355,7 +358,6 @@
     etiquettes: [],
     q: '',             // recherche memorisee au clic sur Charger
     n: NB_OF_DEFAUT,   // nombre d'OF controles par lot (memorise au clic sur Charger)
-    nc: false,         // inclure les OF non clotures
     regroupee: false,  // liste T9 regroupee par commande : lecture commande par commande
     cmdesListe: [],    // (regroupee) 1 ligne par commande {of (OF visible), cmde, client, refCmd}
     ofsRegroupes: [],  // (regroupee) OF lus dans les fiches livrables
@@ -369,7 +371,7 @@
   // Remise a zero complete (fermeture de l'outil) : plus aucune selection ni liste en memoire.
   function reinitialiser() {
     etat.t9 = null; etat.statuts = {}; etat.nbAffiches = 0; etat.selection = {}; etat.forces = {};
-    etat.cmdes = {}; etat.etiquettes = []; etat.q = ''; etat.n = NB_OF_DEFAUT; etat.nc = false;
+    etat.cmdes = {}; etat.etiquettes = []; etat.q = ''; etat.n = NB_OF_DEFAUT;
     etat.dirty = {}; etat.occupe = false; etat.charge = false; etat.regroupee = false; etat.cmdesListe = []; etat.ofsRegroupes = []; etat.expansees = {}; etat.ofVersCmde = {};
   }
   var panneau = null;
@@ -511,10 +513,8 @@
     if (m) { m.textContent = txt || ''; m.style.color = mode === true ? '#B00020' : (mode === 'attention' ? ORANGE : '#555'); }
   }
 
-  // Une recherche saisie montre TOUS les OF correspondants (clotures ou non) ; sans recherche, seulement les clotures
-  // (sauf case cochee).
+  // Aucun filtre sur la cloture : la liste montre les OF les plus recents (ou ceux de la recherche) avec leur statut.
   function rechercheSaisie() { return etat.q.trim() !== ''; }
-  function inclureNonClotures() { return etat.nc || rechercheSaisie(); }
 
   function setOccupe(b) {
     etat.occupe = b;
@@ -526,13 +526,12 @@
 
   // Message de resultat en francais simple.
   function messageResultat() {
-    var cand = candidats().slice(0, etat.nbAffiches);
     var trouves = visibles();
     var nonClos = trouves.filter(function (o) { return etat.statuts[o.of].cloture !== true; }).length;
-    var masques = inclureNonClotures() ? 0 : cand.filter(function (o) { var st = etat.statuts[o.of]; return st && st.cloture !== true; }).length;
     var reste = etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches;
-    var suite = reste > 0 ? ' Clique sur « ' + (rechercheSaisie() ? 'Afficher plus de résultats' : 'Afficher des OF plus anciens') + ' » pour continuer.' : '';
+    var suite = reste > 0 ? ' Clique sur « ' + (rechercheSaisie() ? 'Afficher plus de résultats' : 'Afficher des OF plus anciens') + ' » pour en voir d\'autres.' : '';
     var note = etat.regroupee ? ' (liste Foxyz regroupée : lecture commande par commande)' : '';
+    var dont = nonClos ? ' — dont ' + nonClos + ' pas encore clôturé' + (nonClos > 1 ? 's' : '') : '';
     if (rechercheSaisie()) {
       if (!trouves.length && reste <= 0) {
         var lignes = etat.regroupee ? etat.cmdesListe : (etat.t9 || []);
@@ -541,10 +540,10 @@
         message('Aucun OF ne correspond à « ' + etat.q + ' ». (Liste Foxyz lue : ' + lignes.length + (etat.regroupee ? ' commandes' : ' lignes') + ', OF jusqu\'au ' + maxOf + ', commandes jusqu\'à la ' + maxCmde + '. Si ta liste « Commande client » est filtrée, enlève le filtre.)' + note, 'attention');
         return;
       }
-      message(trouves.length + (trouves.length > 1 ? ' OF trouvés' : ' OF trouvé') + ' pour « ' + etat.q + ' »' + (nonClos ? ' — dont ' + nonClos + ' pas encore clôturé' + (nonClos > 1 ? 's' : '') : '') + '.' + suite + note);
+      message(trouves.length + (trouves.length > 1 ? ' OF trouvés' : ' OF trouvé') + ' pour « ' + etat.q + ' »' + dont + '.' + suite + note);
       return;
     }
-    message(trouves.length + (trouves.length > 1 ? ' OF clôturés affichés' : ' OF clôturé affiché') + (masques ? ' — ' + masques + ' OF pas encore clôturés masqués (coche « inclure les OF non clôturés » pour les voir)' : '') + '.' + (suite || (reste <= 0 ? ' Fin de la liste.' : '')) + note);
+    message(trouves.length + ' OF les plus récents affichés' + dont + '.' + suite + note);
   }
 
   function chargerListe(depuisDebut) {
@@ -591,7 +590,9 @@
       '#fe-panneau .fe-carte label{display:inline-block;width:175px;color:#555;vertical-align:top;}' +
       '#fe-panneau .fe-carte input.fe-in{width:calc(100% - 195px);margin:2px 0;} ' +
       '#fe-panneau .fe-alerte{background:#fff3e0;border-left:4px solid ' + ORANGE + ';padding:4px 8px;margin:4px 0;font-size:12px;}' +
-      '#fe-panneau .fe-barre{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0;}';
+      '#fe-panneau .fe-barre{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0;}' +
+      '#fe-panneau .fe-etapes{display:flex;gap:8px;align-items:center;margin:2px 0 8px;font-size:13px;color:#999;}' +
+      '#fe-panneau .fe-etapes .on{color:' + ORANGE + ';font-weight:bold;} #fe-panneau .fe-etapes .sep{color:#ccc;}';
     document.head.appendChild(s);
   }
 
@@ -608,33 +609,33 @@
     ecranListe();
   }
 
+  // Bandeau du parcours : 1. Choisis les OF > 2. Verifie les etiquettes > 3. Imprime
+  function htmlEtapes(actif) {
+    var noms = ['Choisis les OF', 'Vérifie les étiquettes', 'Imprime'];
+    return '<div class="fe-etapes">' + noms.map(function (t, i) { return '<span class="' + (i + 1 === actif ? 'on' : '') + '">' + (i + 1) + '. ' + t + '</span>'; }).join('<span class="sep">›</span>') + '</div>';
+  }
+
   function ecranListe() {
     var c = el('fe-corps');
-    c.innerHTML =
+    c.innerHTML = htmlEtapes(1) +
       '<div class="fe-barre">' +
       '<input id="fe-q" type="search" placeholder="Tape un n° d\'OF, un n° de commande ou un nom de client" style="width:360px" value="' + esc(etat.q) + '">' +
-      '<label>OF a controler : <input id="fe-n" type="number" min="5" max="200" value="' + etat.n + '" style="width:60px"></label>' +
-      '<label><input id="fe-nc" type="checkbox"' + (etat.nc ? ' checked' : '') + '> Sans recherche : inclure les OF non clôturés</label>' +
       '<button class="fe-btn" id="fe-charger">Rechercher</button>' +
       '</div>' +
+      '<details style="font-size:12px;color:#555"><summary style="cursor:pointer">Options</summary>' +
+      '<label>OF à afficher à chaque fois : <input id="fe-n" type="number" min="5" max="200" value="' + etat.n + '" style="width:60px"></label></details>' +
       '<div id="fe-msg" style="min-height:18px;font-size:12px;color:#555"></div>' +
       '<div id="fe-liste"></div>' +
       '<div id="fe-pied"></div>';
     el('fe-charger').addEventListener('click', function () { chargerListe(true); });
     el('fe-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { chargerListe(true); } });
-    el('fe-nc').addEventListener('change', function () { etat.nc = el('fe-nc').checked; rendreListe(); });
-    // la liste se remplit toute seule a l'ouverture (derniers OF clotures)
+    // la liste se remplit toute seule a l'ouverture (les OF les plus recents)
     if (etat.t9 && etat.nbAffiches) { rendreListe(); messageResultat(); } else { chargerListe(true); }
   }
 
+  // OF affiches : tous ceux deja controles (statut lu), clotures ou non.
   function visibles() {
-    var inclureNC = inclureNonClotures();
-    var cand = candidats().slice(0, etat.nbAffiches);
-    return cand.filter(function (o) {
-      var s = etat.statuts[o.of];
-      if (!s) { return false; }
-      return s.cloture === true || inclureNC;
-    });
+    return candidats().slice(0, etat.nbAffiches).filter(function (o) { return !!etat.statuts[o.of]; });
   }
 
   function rendreListe() {
@@ -650,7 +651,8 @@
         '<td>' + esc(s.titre || (o.repere + ' ' + o.indus)) + '</td><td>' + statut + '</td></tr>';
     });
     h += '</table>';
-    if (!v.length) { h = '<p style="color:#555">' + (!etat.charge ? 'Lecture en cours...' : (rechercheSaisie() ? 'Aucun résultat pour cette recherche.' : 'Aucun OF clôturé parmi ceux contrôlés. Clique sur « Afficher des OF plus anciens » ou coche « inclure les OF non clôturés ».')) + '</p>'; }
+    if (!v.length) { h = '<p style="color:#555">' + (!etat.charge ? 'Lecture en cours...' : (rechercheSaisie() ? 'Aucun résultat pour cette recherche.' : 'Aucun OF à afficher.')) + '</p>'; }
+    h += '<p style="font-size:12px;color:#777">Tu ne vois pas ton OF ? Tape son numéro (ou celui de la commande) dans la recherche en haut, puis clique sur « Rechercher ».</p>';
     liste.innerHTML = h;
     [].slice.call(liste.querySelectorAll('.fe-sel')).forEach(function (cb) {
       cb.addEventListener('change', function () {
@@ -669,10 +671,13 @@
     var reste = !etat.t9 ? 0 : (etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches);
     p.innerHTML = '<div class="fe-barre">' +
       (reste > 0 ? '<button class="fe-btn sec" id="fe-plus"' + (etat.occupe ? ' disabled' : '') + '>' + (rechercheSaisie() ? 'Afficher plus de résultats' : (etat.regroupee ? 'Afficher des commandes plus anciennes' : 'Afficher des OF plus anciens')) + ' (' + reste + ' restant' + (reste > 1 ? 's' : '') + ')</button>' : '') +
-      '<button class="fe-btn sec" id="fe-vider"' + (n ? '' : ' disabled') + '>Tout deselectionner</button>' +
-      '<button class="fe-btn" id="fe-prep"' + (n ? '' : ' disabled') + '>Preparer ' + n + ' etiquette(s)</button>' +
+      '<button class="fe-btn sec" id="fe-tout">Tout cocher</button>' +
+      '<button class="fe-btn sec" id="fe-vider"' + (n ? '' : ' disabled') + '>Tout décocher</button>' +
+      '<button class="fe-btn" id="fe-prep"' + (n ? '' : ' disabled') + '>Voir les étiquettes (' + n + ') →</button>' +
+      (n ? '' : '<span style="font-size:12px;color:#777">Coche au moins un OF dans la liste.</span>') +
       '</div><div id="fe-alerte"></div>';
     if (el('fe-plus')) { el('fe-plus').addEventListener('click', function () { chargerListe(false); }); }
+    el('fe-tout').addEventListener('click', function () { visibles().forEach(function (o) { etat.selection[o.of] = true; }); rendreListe(); });
     el('fe-vider').addEventListener('click', function () { etat.selection = {}; etat.forces = {}; rendreListe(); });
     el('fe-prep').addEventListener('click', preparer);
   }
@@ -760,10 +765,10 @@
 
   function ecranApercu() {
     var c = el('fe-corps');
-    var h = '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour a la liste</button>' +
+    var h = htmlEtapes(2) + '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour au choix des OF</button>' +
       '<label><input type="checkbox" id="fe-pivot"> Etiquette en portrait (pivoter de 90°) si le pilote l\'impose</label>' +
       '<button class="fe-btn sec" id="fe-rafraichir" title="Relit les commandes apres une modification dans Foxyz">&#8635; Rafraichir la selection</button>' +
-      '<button class="fe-btn" id="fe-imprimer">Imprimer ' + etat.etiquettes.length + ' etiquette(s)</button><span id="fe-rafraichi" style="font-size:12px;color:#555"></span></div>' +
+      '<button class="fe-btn" id="fe-imprimer">3. Imprimer ' + etat.etiquettes.length + ' étiquette' + (etat.etiquettes.length > 1 ? 's' : '') + '</button><span id="fe-rafraichi" style="font-size:12px;color:#555"></span></div>' +
       '<div id="fe-calage-zone"></div>' +
       '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression : papier « 30323 Shipping » (54 x 101 mm), echelle 100 %. Si l\'impression est decalee, regle le calage avec le calibrage.</p>';
     etat.etiquettes.forEach(function (e, i) {
