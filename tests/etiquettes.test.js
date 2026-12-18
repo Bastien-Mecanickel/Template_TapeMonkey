@@ -4,7 +4,7 @@ var fs = require('fs'), assert = require('assert'), path = require('path');
 var src = fs.readFileSync(path.join(__dirname, '..', 'foxyz-etiquettes.user.js'), 'utf8');
 var a = src.indexOf('// ===== DEBUT LOGIQUE ETIQUETTES'), b = src.indexOf('// ===== FIN LOGIQUE ETIQUETTES');
 assert(a > 0 && b > a, 'marqueurs de la logique introuvables');
-var L = new Function(src.slice(a, b) + '; return { designationPropre: designationPropre, dureteMatiere: dureteMatiere, typeLigne: typeLigne, refIndusEntete: refIndusEntete, refMecanickelCommentaire: refMecanickelCommentaire, refClientCommentaire: refClientCommentaire, lireRevueOF: lireRevueOF, construireEtiquette: construireEtiquette, formatDateFR: formatDateFR };')();
+var L = new Function(src.slice(a, b) + '; return { designationPropre: designationPropre, dureteMatiere: dureteMatiere, typeLigne: typeLigne, refIndusEntete: refIndusEntete, refMecanickelCommentaire: refMecanickelCommentaire, refClientCommentaire: refClientCommentaire, lireRevueOF: lireRevueOF, construireEtiquette: construireEtiquette, formatDateFR: formatDateFR, idArticleLigne: idArticleLigne };')();
 function t(nom, f) { try { f(); console.log('ok   ' + nom); } catch (e) { console.log('ECHEC ' + nom + ' : ' + e.message); process.exitCode = 1; } }
 var eq = assert.strictEqual;
 
@@ -90,9 +90,18 @@ t('ART sans ref dans le commentaire : en-tete + alerte', function () {
   var e = L.construireEtiquette({ refArticleBrut: 'ART. 641 : F-641 Indice A (GOMME)', quantite: 1, commentaire: 'Réalisation d\'une gomme' }, { refCmdClient: 'X', dateTxt: 'd' });
   eq(e.refMeca, 'F-641'); assert(e.alertes.length === 1);
 });
-t('REP sans ref dans le commentaire : vide + alerte', function () {
-  var e = L.construireEtiquette({ refArticleBrut: 'REP. 1-1 : X (F-345 Indice A)', quantite: 1, commentaire: 'Réalisation d\'un godet' }, { refCmdClient: 'X', dateTxt: 'd' });
+t('REP sans ref dans le commentaire : ref de l\'indus (en-tete) + alerte', function () {
+  var e = L.construireEtiquette({ refArticleBrut: 'REP. 166-66 : REGARNISSAGE (S-029-153 Indice A)', quantite: 7, commentaire: 'Regarnissage d\'une pince\nMatière : PU 80 shr A' }, { refCmdClient: 'X', dateTxt: 'd' });
+  eq(e.refMeca, 'S-029-153'); assert(e.alertes.some(function (m) { return /en-tete/.test(m); })); eq(e.idArticle, '66');
+});
+t('aucune ref nulle part : vide + alerte', function () {
+  var e = L.construireEtiquette({ refArticleBrut: 'REP. 1-1 : X', quantite: 1, commentaire: 'Réalisation d\'un godet' }, { refCmdClient: 'X', dateTxt: 'd' });
   eq(e.refMeca, ''); assert(e.alertes.some(function (m) { return /introuvable/.test(m); }));
+});
+t('id article : REP et ART', function () { eq(L.idArticleLigne('REP. 288-217 : CHEMINÉE (F-345 Indice A)'), '217'); eq(L.idArticleLigne('ART. 25 : D-640-01 Indice A (GOMME)'), '25'); eq(L.idArticleLigne('rien'), ''); });
+t('conflit ref client : proposition cliquable (valeur du commentaire)', function () {
+  var e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '123', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999\nRèf MECANICKEL : A-100-01' }, { refCmdClient: 'X', dateTxt: 'd' });
+  eq(e.suggestions.length, 1); eq(e.suggestions[0].champ, 'refClient'); eq(e.suggestions[0].valeur, '999');
 });
 t('ref client : champ prioritaire, conflit signale', function () {
   var e = L.construireEtiquette({ refArticleBrut: 'ART. 1 : A-100-01 Indice A (X)', refClientLigne: '123', quantite: 1, commentaire: 'Réalisation d\'un x\nrèf LVMH : 999\nRèf MECANICKEL : A-100-01' }, { refCmdClient: 'X', dateTxt: 'd' });

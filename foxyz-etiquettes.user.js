@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.5
+// @version      0.8
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,6 +14,14 @@
 
 /*
   CHANGELOG
+  0.8 (2026-12-18) Ref MECANICKEL : sans ref dans le commentaire, on reprend la ref de l'indus de l'en-tete (repere
+      REP. comme article ART.). Propositions cliquables dans les alertes (conflit de ref client) : un clic remplit le
+      champ. Lien « ouvrir l'indus » (nouvel onglet, comme le fait Foxyz : ../Interfaces/index.php?id_article=N) et
+      bouton « Rafraichir la selection » (relit les commandes ; les champs modifies a la main sont conserves).
+  0.7 (2026-12-17) Liste « Commande client » REGROUPEE par N° Commande (reglage d'affichage Foxyz enregistre en
+      base, 1 seul OF visible par commande) : l'outil bascule automatiquement en « lecture commande par commande »
+      (fiche livrables.php?id_commande=N, qui donne le n° d'OF de chaque ligne) au lieu de rater des OF. Un n° d'OF
+      cherche est retrouve via ordre_fabrication.php. Plus lent (1 requete par commande), mais fiable.
   0.5 (2026-12-16) Bouton « Tout deselectionner » ; fermer l'outil reinitialise tout (selection, listes) ;
       recherche corrigee (la recherche, le nombre d'OF et la case « non clotures » sont memorises au clic sur
       Charger : « Controler les N OF suivants » et « Retour » ne les perdent plus ; un nombre <= 5 chiffres est
@@ -139,6 +147,14 @@
     return m ? m[1] : '';
   }
 
+  // N° d'article (indus) d'une ligne : « REP. 166-66 : ... » => 66 ; « ART. 25 : ... » => 25.
+  // Foxyz ouvre l'indus par ../Interfaces/index.php?id_article=N (verifie via ../Listes/lien_affectation.php).
+  function idArticleLigne(refArticleBrut) {
+    var s = String(refArticleBrut || '');
+    var m = /^\s*REP\.\s*\d+-(\d+)/i.exec(s) || /^\s*ART\.\s*(\d+)/i.exec(s);
+    return m ? m[1] : '';
+  }
+
   function refMecanickelCommentaire(c) {
     var m = new RegExp('R[eèé]f\\.?\\s*MECANICKEL\\s*:\\s*(' + RE_REF + ')', 'i').exec(String(c || ''));
     return m ? m[1].toUpperCase() : '';
@@ -189,23 +205,23 @@
     var refComm = refMecanickelCommentaire(comm);
     var refEntete = refIndusEntete(ligne.refArticleBrut);
     // Le commentaire prime toujours (plus precis que l'en-tete, souvent le n° de projet).
-    // Repli sur l'en-tete seulement pour un article (ART.), avec alerte ; pour un repere (REP.) : vide + alerte.
+    // Sans ref dans le commentaire : ref de l'indus de l'en-tete (REP. comme ART.), avec alerte.
     var refMeca = refComm;
     if (!refMeca) {
-      if (type === 'REP') {
-        alertes.push('Ref MECANICKEL introuvable dans le commentaire (indus de l\'en-tete : ' + (refEntete || '?') + ').');
-      } else if (refEntete) {
+      if (refEntete) {
         refMeca = refEntete;
-        alertes.push('Ref MECANICKEL absente du commentaire : ref de l\'en-tete utilisee (' + refEntete + ').');
+        alertes.push('Ref MECANICKEL absente du commentaire : ref de l\'indus (en-tete) utilisee (' + refEntete + ').');
       } else {
         alertes.push('Ref MECANICKEL introuvable (commentaire et en-tete).');
       }
     }
+    var suggestions = []; // propositions cliquables : { champ, valeur }
     var rcChamp = String(ligne.refClientLigne || '').trim();
     var rcComm = refClientCommentaire(comm);
     var refClient = rcChamp || rcComm;
     if (rcChamp && rcComm && normaliserRef(rcChamp) !== normaliserRef(rcComm)) {
       alertes.push('Ref client en conflit : champ « ' + rcChamp + ' » / commentaire « ' + rcComm + ' » (champ retenu).');
+      suggestions.push({ champ: 'refClient', valeur: rcComm });
     }
     var des = designationPropre(comm);
     var dur = dureteMatiere(comm);
@@ -219,7 +235,9 @@
       quantite: formatQuantite(ligne.quantite),
       numCmd: numCmd,
       date: (ctx && ctx.dateTxt) || '',
-      alertes: alertes
+      alertes: alertes,
+      suggestions: suggestions,
+      idArticle: idArticleLigne(ligne.refArticleBrut)
     };
   }
   // ===== FIN LOGIQUE ETIQUETTES
@@ -231,7 +249,9 @@
   var CHEMINS_AUTORISES = [
     '../Tableaux/_tableau_general.php?id_tableau_foxyz=9&',
     '../Formulaires/revue_lancement_of.php?id_of=',
-    '../Formulaires/commande_rapide.php?id_commande='
+    '../Formulaires/commande_rapide.php?id_commande=',
+    '../Formulaires/livrables.php?id_commande=',
+    '../Formulaires/ordre_fabrication.php?id_of='
   ];
 
   function lireGET(chemin) {
@@ -267,6 +287,11 @@
   // Liste commandes T9 : colonnes reperees par id_foxyz_champ (jamais par position).
   function lireT9(html) {
     var doc = parserDoc(html);
+    // Liste regroupee par une colonne (icone « grouper actif » visible) : 1 ligne par commande => OF manquants.
+    var regroupee = [].slice.call(doc.querySelectorAll('svg')).some(function (sv) {
+      var u = sv.querySelector('use');
+      return u && /icon_grouper_actif/.test(u.getAttribute('href') || '') && !/bloc_masque/.test(sv.getAttribute('class') || '');
+    });
     var ths = [].slice.call(doc.querySelectorAll('thead th'));
     function idx(id) {
       for (var i = 0; i < ths.length; i++) { if (ths[i].querySelector('[id_foxyz_champ="' + id + '"]')) { return i; } }
@@ -287,7 +312,7 @@
       vus[of] = true;
       ofs.push({ of: of, cmde: cmde, client: cell(tr, 'client'), indus: cell(tr, 'indus'), repere: cell(tr, 'repere'), refCmd: cell(tr, 'refCmd') });
     });
-    return ofs;
+    return { rows: ofs, regroupee: regroupee };
   }
 
   // Fiche commande : lignes avec reference, ref client, quantite, n° de LC et commentaire.
@@ -325,13 +350,20 @@
     etiquettes: [],
     q: '',             // recherche memorisee au clic sur Charger
     n: NB_OF_DEFAUT,   // nombre d'OF controles par lot (memorise au clic sur Charger)
-    nc: false          // inclure les OF non clotures
+    nc: false,         // inclure les OF non clotures
+    regroupee: false,  // liste T9 regroupee par commande : lecture commande par commande
+    cmdesListe: [],    // (regroupee) 1 ligne par commande {of (OF visible), cmde, client, refCmd}
+    ofsRegroupes: [],  // (regroupee) OF lus dans les fiches livrables
+    expansees: {},     // (regroupee) cmde -> true une fois sa fiche lue
+    ofVersCmde: {},    // (regroupee) n° d'OF -> n° de commande (via ordre_fabrication.php)
+    dirty: {}          // n° d'OF -> { champ: valeur } modifies a la main (conserves au rafraichissement)
   };
 
   // Remise a zero complete (fermeture de l'outil) : plus aucune selection ni liste en memoire.
   function reinitialiser() {
     etat.t9 = null; etat.statuts = {}; etat.nbAffiches = 0; etat.selection = {}; etat.forces = {};
     etat.cmdes = {}; etat.etiquettes = []; etat.q = ''; etat.n = NB_OF_DEFAUT; etat.nc = false;
+    etat.dirty = {}; etat.regroupee = false; etat.cmdesListe = []; etat.ofsRegroupes = []; etat.expansees = {}; etat.ofVersCmde = {};
   }
   var panneau = null;
   var CLE_CALAGE = 'fe_calage_v1'; // reglage propre a chaque PC / navigateur : {dx, dy} en mm
@@ -368,7 +400,16 @@
 
   function chargerT9() {
     if (etat.t9) { return Promise.resolve(etat.t9); }
-    return lireGET(URL_T9).then(function (html) { etat.t9 = lireT9(html); return etat.t9; });
+    return lireGET(URL_T9).then(function (html) {
+      var r = lireT9(html);
+      etat.regroupee = r.regroupee;
+      if (r.regroupee) {
+        var vues = {}; // 1 entree par commande (index des commandes)
+        etat.cmdesListe = r.rows.filter(function (c) { if (vues[c.cmde]) { return false; } vues[c.cmde] = true; return true; });
+        etat.t9 = []; etat.ofsRegroupes = [];
+      } else { etat.t9 = r.rows; }
+      return etat.t9;
+    });
   }
 
   function chargerStatut(o) {
@@ -386,9 +427,64 @@
     });
   }
 
+  // Lignes OF disponibles : liste T9 (normal) ou OF lus fiche par fiche (liste regroupee).
+  function toutesLignes() { return etat.regroupee ? etat.ofsRegroupes : (etat.t9 || []); }
+
+  // --- Mode « liste regroupee » -------------------------------------------------
+  // La liste T9 ne montre alors qu'1 OF par commande. On s'en sert comme index des commandes, puis on lit
+  // chaque fiche livrables.php?id_commande=N (GET), qui donne le n° d'OF de chaque ligne de commande.
+  function candidatsCommandes() {
+    var q = etat.q.toLowerCase().split(/\s+/).filter(Boolean);
+    return etat.cmdesListe.filter(function (c) {
+      var h = (c.of + ' ' + c.cmde + ' ' + c.client + ' ' + c.refCmd).toLowerCase();
+      return q.every(function (mot) {
+        if (/^\d{1,5}$/.test(mot)) { var nb = parseInt(mot, 10); return c.cmde === nb || c.of === nb || etat.ofVersCmde[nb] === c.cmde; }
+        return h.indexOf(mot) >= 0;
+      });
+    }).sort(function (a, b) { return b.cmde - a.cmde; });
+  }
+
+  function cmdesNonLues() { return candidatsCommandes().filter(function (c) { return !etat.expansees[c.cmde]; }); }
+  function nbCmdesParLot() { return Math.max(3, Math.round(nbParLot() / 4)); }
+
+  // n° d'OF -> n° de commande : texte « Commande client N » de la fiche OF (onglet Generalites).
+  function resoudreOF(n) {
+    if (etat.ofVersCmde[n] !== undefined) { return Promise.resolve(); }
+    return lireGET('../Formulaires/ordre_fabrication.php?id_of=' + n).then(function (html) {
+      var m = /Commande client\s+(\d+)/.exec(parserDoc(html).body.textContent.replace(/\s+/g, ' '));
+      etat.ofVersCmde[n] = m ? parseInt(m[1], 10) : 0;
+    }).catch(function () { etat.ofVersCmde[n] = 0; });
+  }
+
+  function expanserCommande(c) {
+    return lireGET('../Formulaires/livrables.php?id_commande=' + c.cmde).then(function (html) {
+      [].slice.call(parserDoc(html).querySelectorAll('[id^="id_of_"]')).forEach(function (e) {
+        var lc = e.id.replace('id_of_', '');
+        var of = parseInt(e.value, 10);
+        if (!/^\d+$/.test(lc) || !of) { return; }
+        if (etat.ofsRegroupes.some(function (o) { return o.of === of; })) { return; }
+        etat.ofsRegroupes.push({ of: of, cmde: c.cmde, client: c.client, indus: '', repere: '', refCmd: c.refCmd, lc: lc });
+      });
+      etat.expansees[c.cmde] = true;
+    });
+  }
+
+  function chargerListeRegroupee(depuisDebut) {
+    if (depuisDebut) { etat.expansees = {}; etat.ofsRegroupes = []; }
+    var nums = etat.q.split(/\s+/).filter(function (m) { return /^\d{1,5}$/.test(m); }).map(Number);
+    return pool(nums, resoudreOF, MAX_PARALLELE).then(function () {
+      var lot = cmdesNonLues().slice(0, nbCmdesParLot());
+      return pool(lot, expanserCommande, MAX_PARALLELE, function (f, t) { message('Liste regroupee : lecture des commandes ' + f + ' / ' + t); });
+    }).then(function () {
+      var ofs = candidats();
+      etat.nbAffiches = ofs.length;
+      return pool(ofs, chargerStatut, MAX_PARALLELE, function (f, t) { message('Controle de la cloture des OF : ' + f + ' / ' + t); });
+    });
+  }
+
   function candidats() {
     var q = etat.q.toLowerCase().split(/\s+/).filter(Boolean);
-    return (etat.t9 || []).filter(function (o) {
+    return toutesLignes().filter(function (o) {
       var h = (o.of + ' ' + o.cmde + ' ' + o.client + ' ' + o.indus + ' ' + o.repere + ' ' + o.refCmd).toLowerCase();
       return q.every(function (mot) {
         // un nombre de 5 chiffres ou moins = N° d'OF ou de commande EXACT (evite que « 50 » remonte 150, 250, 500...)
@@ -415,6 +511,7 @@
     }
     message('Lecture de la liste des commandes...');
     chargerT9().then(function () {
+      if (etat.regroupee) { return chargerListeRegroupee(depuisDebut); }
       if (depuisDebut) { etat.nbAffiches = 0; }
       var cand = candidats();
       var lot = cand.slice(etat.nbAffiches, etat.nbAffiches + nbParLot());
@@ -424,8 +521,9 @@
       rendreListe();
       var controles = candidats().slice(0, etat.nbAffiches);
       var masques = controles.filter(function (o) { var st = etat.statuts[o.of]; return st && st.cloture !== true; }).length;
-      var reste = candidats().length - etat.nbAffiches;
-      message(visibles().length + ' OF affiches' + (!etat.nc && masques ? ' — ' + masques + ' non cloturés masqués (cocher « Inclure les OF non cloturés »)' : '') + (reste > 0 ? ' — ' + reste + ' OF restants a controler' : ' — recherche terminee') + '.');
+      var reste = etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches;
+      var unite = etat.regroupee ? 'commandes' : 'OF';
+      message(visibles().length + ' OF affiches' + (!etat.nc && masques ? ' — ' + masques + ' non cloturés masqués (cocher « Inclure les OF non cloturés »)' : '') + (reste > 0 ? ' — ' + reste + ' ' + unite + ' restant(e)s a lire' : ' — recherche terminee') + (etat.regroupee ? ' (liste Foxyz regroupée : lecture commande par commande)' : '') + '.');
     }).catch(function (e) { message(e.message, true); });
   }
 
@@ -524,9 +622,11 @@
     var p = el('fe-pied');
     if (!p) { return; }
     var n = Object.keys(etat.selection).length;
-    var reste = etat.t9 ? candidats().length - etat.nbAffiches : 0;
+    var reste = !etat.t9 ? 0 : (etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches);
+    var lot = etat.regroupee ? nbCmdesParLot() : nbParLot();
+    var unite = etat.regroupee ? 'commandes' : 'OF';
     p.innerHTML = '<div class="fe-barre">' +
-      (reste > 0 ? '<button class="fe-btn sec" id="fe-plus">Controler les ' + Math.min(nbParLot(), reste) + ' OF suivants (' + reste + ' restants)</button>' : '') +
+      (reste > 0 ? '<button class="fe-btn sec" id="fe-plus">Controler les ' + Math.min(lot, reste) + ' ' + unite + ' suivant(e)s (' + reste + ' restant(e)s)</button>' : '') +
       '<button class="fe-btn sec" id="fe-vider"' + (n ? '' : ' disabled') + '>Tout deselectionner</button>' +
       '<button class="fe-btn" id="fe-prep"' + (n ? '' : ' disabled') + '>Preparer ' + n + ' etiquette(s)</button>' +
       '</div><div id="fe-alerte"></div>';
@@ -536,7 +636,7 @@
   }
 
   function selectionnes() {
-    return (etat.t9 || []).filter(function (o) { return etat.selection[o.of]; }).sort(function (a, b) { return a.of - b.of; });
+    return toutesLignes().filter(function (o) { return etat.selection[o.of]; }).sort(function (a, b) { return a.of - b.of; });
   }
 
   // OF non clotures selectionnes : alerte inline, avec possibilite de passer outre (date du jour).
@@ -554,25 +654,47 @@
       return;
     }
     zone.innerHTML = '<div class="fe-alerte">Lecture des commandes...</div>';
+    construireEtiquettes(sel).then(ecranApercu).catch(function (e) { zone.innerHTML = '<div class="fe-alerte">' + esc(e.message) + '</div>'; });
+  }
+
+  // Lit les commandes des OF choisis et construit les etiquettes ; les champs modifies a la main (etat.dirty) sont reappliques.
+  function construireEtiquettes(sel) {
     var cmdes = [];
     sel.forEach(function (o) { if (cmdes.indexOf(o.cmde) < 0) { cmdes.push(o.cmde); } });
-    pool(cmdes, chargerCommande, MAX_PARALLELE).then(function () {
+    return pool(cmdes, chargerCommande, MAX_PARALLELE).then(function () {
       var dateTxt = formatDateFR(new Date());
       etat.etiquettes = sel.map(function (o) {
         var cmd = etat.cmdes[o.cmde];
         var lcOf = etat.statuts[o.of] ? parseInt(etat.statuts[o.of].lc, 10) : 0;
         var ligne = cmd && lcOf ? cmd.lignes.filter(function (l) { return l.idLC === lcOf; })[0] : null;
+        var e;
         if (!ligne) {
-          return { of: o.of, cmde: o.cmde, refMeca: '', refClient: '', designation: '', quantite: '', numCmd: cmd ? cmd.refCmdClient : '', date: dateTxt, alertes: ['Ligne de commande introuvable pour cet OF : saisir a la main.'] };
+          e = { of: o.of, cmde: o.cmde, refMeca: '', refClient: '', designation: '', quantite: '', numCmd: cmd ? cmd.refCmdClient : '', date: dateTxt, alertes: ['Ligne de commande introuvable pour cet OF : saisir a la main.'], suggestions: [], idArticle: '' };
+        } else {
+          e = construireEtiquette(ligne, { refCmdClient: cmd.refCmdClient, dateTxt: dateTxt });
+          e.of = o.of; e.cmde = o.cmde;
+          var s = etat.statuts[o.of];
+          if (!(s && s.cloture === true)) { e.alertes.unshift('OF non cloturé : etiquette forcee, date du jour.'); }
         }
-        var e = construireEtiquette(ligne, { refCmdClient: cmd.refCmdClient, dateTxt: dateTxt });
-        e.of = o.of; e.cmde = o.cmde;
-        var s = etat.statuts[o.of];
-        if (!(s && s.cloture === true)) { e.alertes.unshift('OF non cloturé : etiquette forcee, date du jour.'); }
+        var d = etat.dirty[o.of] || {};
+        Object.keys(d).forEach(function (k) { e[k] = d[k]; });
         return e;
       });
+    });
+  }
+
+  // Relit les commandes de la selection (apres une modification de l'indus dans Foxyz) sans perdre les champs saisis a la main.
+  function rafraichirSelection() {
+    var sel = selectionnes();
+    sel.forEach(function (o) { delete etat.cmdes[o.cmde]; });
+    var m = el('fe-rafraichi');
+    if (m) { m.textContent = 'Relecture en cours...'; }
+    construireEtiquettes(sel).then(function () {
       ecranApercu();
-    }).catch(function (e) { zone.innerHTML = '<div class="fe-alerte">' + esc(e.message) + '</div>'; });
+      var h = new Date();
+      var z = el('fe-rafraichi');
+      if (z) { z.textContent = 'Selection rafraichie a ' + h.toLocaleTimeString('fr-FR') + '.'; }
+    }).catch(function (e) { if (m) { m.textContent = e.message; } });
   }
 
   var CHAMPS_ETIQUETTE = [
@@ -584,16 +706,31 @@
     ['date', 'Date']
   ];
 
+  function libelleChamp(k) {
+    for (var i = 0; i < CHAMPS_ETIQUETTE.length; i++) { if (CHAMPS_ETIQUETTE[i][0] === k) { return CHAMPS_ETIQUETTE[i][1]; } }
+    return k;
+  }
+
+  function noterModification(of, k, valeur) {
+    if (!etat.dirty[of]) { etat.dirty[of] = {}; }
+    etat.dirty[of][k] = valeur;
+  }
+
   function ecranApercu() {
     var c = el('fe-corps');
     var h = '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour a la liste</button>' +
       '<label><input type="checkbox" id="fe-pivot"> Etiquette en portrait (pivoter de 90°) si le pilote l\'impose</label>' +
-      '<button class="fe-btn" id="fe-imprimer">Imprimer ' + etat.etiquettes.length + ' etiquette(s)</button></div>' +
+      '<button class="fe-btn sec" id="fe-rafraichir" title="Relit les commandes apres une modification dans Foxyz">&#8635; Rafraichir la selection</button>' +
+      '<button class="fe-btn" id="fe-imprimer">Imprimer ' + etat.etiquettes.length + ' etiquette(s)</button><span id="fe-rafraichi" style="font-size:12px;color:#555"></span></div>' +
       '<div id="fe-calage-zone"></div>' +
       '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression : papier « 30323 Shipping » (54 x 101 mm), echelle 100 %. Si l\'impression est decalee, regle le calage avec le calibrage.</p>';
     etat.etiquettes.forEach(function (e, i) {
-      h += '<div class="fe-carte" data-i="' + i + '"><b>OF ' + e.of + ' — commande ' + e.cmde + '</b>';
+      h += '<div class="fe-carte" data-i="' + i + '" data-of="' + e.of + '"><b>OF ' + e.of + ' — commande ' + e.cmde + '</b>' +
+        (e.idArticle ? ' — <a href="../Interfaces/index.php?id_article=' + esc(e.idArticle) + '" target="_blank" rel="noopener" title="Ouvre l\'indus dans un nouvel onglet">ouvrir l\'indus (ART.' + esc(e.idArticle) + ') &#8599;</a>' : '');
       e.alertes.forEach(function (a) { h += '<div class="fe-alerte">' + esc(a) + '</div>'; });
+      (e.suggestions || []).forEach(function (sg, j) {
+        h += '<div class="fe-alerte">Proposition : <a href="#" class="fe-sugg" data-i="' + i + '" data-j="' + j + '">utiliser « ' + esc(sg.valeur) + ' » comme ' + esc(libelleChamp(sg.champ)) + '</a></div>';
+      });
       h += '<div>';
       CHAMPS_ETIQUETTE.forEach(function (ch) {
         h += '<div><label>' + ch[1] + ' :</label><input class="fe-in" data-k="' + ch[0] + '" value="' + esc(e[ch[0]]) + '"></div>';
@@ -603,6 +740,23 @@
     c.innerHTML = h;
     el('fe-retour').addEventListener('click', ecranListe);
     el('fe-imprimer').addEventListener('click', imprimer);
+    el('fe-rafraichir').addEventListener('click', rafraichirSelection);
+    // memorise les champs modifies a la main (conserves au rafraichissement)
+    [].slice.call(c.querySelectorAll('.fe-carte')).forEach(function (carte) {
+      [].slice.call(carte.querySelectorAll('input.fe-in')).forEach(function (inp) {
+        inp.addEventListener('input', function () { noterModification(carte.getAttribute('data-of'), inp.getAttribute('data-k'), inp.value); });
+      });
+    });
+    // un clic sur une proposition remplit le champ correspondant
+    [].slice.call(c.querySelectorAll('.fe-sugg')).forEach(function (a) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        var carte = a.closest('.fe-carte');
+        var sg = etat.etiquettes[parseInt(a.getAttribute('data-i'), 10)].suggestions[parseInt(a.getAttribute('data-j'), 10)];
+        var inp = carte.querySelector('input.fe-in[data-k="' + sg.champ + '"]');
+        if (inp) { inp.value = sg.valeur; noterModification(carte.getAttribute('data-of'), sg.champ, sg.valeur); }
+      });
+    });
     rendreCalage();
   }
 
