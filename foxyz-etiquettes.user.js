@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.8
+// @version      0.10
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,6 +14,11 @@
 
 /*
   CHANGELOG
+  0.10 (2026-12-21) Ergonomie : (1) une recherche saisie affiche TOUS les OF correspondants (clotures ou non, badge de statut) ;
+      la case « non clotures » ne joue que sans recherche ; (2) messages en francais simple ; (3) bouton « Rechercher »
+      (grise pendant la lecture) ; (4) la liste se remplit a l'ouverture (derniers OF clotures).
+  0.9 (2026-12-21) Recherche sans resultat : le message dit ce que l'outil a lu (nombre de lignes, plus grand OF et
+      plus grande commande vus) pour distinguer « numero inexistant » de « liste Foxyz differente / filtree ».
   0.8 (2026-12-18) Ref MECANICKEL : sans ref dans le commentaire, on reprend la ref de l'indus de l'en-tete (repere
       REP. comme article ART.). Propositions cliquables dans les alertes (conflit de ref client) : un clic remplit le
       champ. Lien « ouvrir l'indus » (nouvel onglet, comme le fait Foxyz : ../Interfaces/index.php?id_article=N) et
@@ -356,14 +361,16 @@
     ofsRegroupes: [],  // (regroupee) OF lus dans les fiches livrables
     expansees: {},     // (regroupee) cmde -> true une fois sa fiche lue
     ofVersCmde: {},    // (regroupee) n° d'OF -> n° de commande (via ordre_fabrication.php)
-    dirty: {}          // n° d'OF -> { champ: valeur } modifies a la main (conserves au rafraichissement)
+    dirty: {},         // n° d'OF -> { champ: valeur } modifies a la main (conserves au rafraichissement)
+    occupe: false,     // lecture en cours (bouton Rechercher grise)
+    charge: false      // une recherche au moins a abouti
   };
 
   // Remise a zero complete (fermeture de l'outil) : plus aucune selection ni liste en memoire.
   function reinitialiser() {
     etat.t9 = null; etat.statuts = {}; etat.nbAffiches = 0; etat.selection = {}; etat.forces = {};
     etat.cmdes = {}; etat.etiquettes = []; etat.q = ''; etat.n = NB_OF_DEFAUT; etat.nc = false;
-    etat.dirty = {}; etat.regroupee = false; etat.cmdesListe = []; etat.ofsRegroupes = []; etat.expansees = {}; etat.ofVersCmde = {};
+    etat.dirty = {}; etat.occupe = false; etat.charge = false; etat.regroupee = false; etat.cmdesListe = []; etat.ofsRegroupes = []; etat.expansees = {}; etat.ofVersCmde = {};
   }
   var panneau = null;
   var CLE_CALAGE = 'fe_calage_v1'; // reglage propre a chaque PC / navigateur : {dx, dy} en mm
@@ -498,17 +505,56 @@
     return etat.n > 0 ? etat.n : NB_OF_DEFAUT;
   }
 
-  function message(txt, erreur) {
+  // mode : true = erreur (rouge), 'attention' = orange, sinon gris
+  function message(txt, mode) {
     var m = el('fe-msg');
-    if (m) { m.textContent = txt || ''; m.style.color = erreur ? '#B00020' : '#555'; }
+    if (m) { m.textContent = txt || ''; m.style.color = mode === true ? '#B00020' : (mode === 'attention' ? ORANGE : '#555'); }
+  }
+
+  // Une recherche saisie montre TOUS les OF correspondants (clotures ou non) ; sans recherche, seulement les clotures
+  // (sauf case cochee).
+  function rechercheSaisie() { return etat.q.trim() !== ''; }
+  function inclureNonClotures() { return etat.nc || rechercheSaisie(); }
+
+  function setOccupe(b) {
+    etat.occupe = b;
+    var bt = el('fe-charger');
+    if (bt) { bt.disabled = b; bt.textContent = b ? 'Recherche en cours...' : 'Rechercher'; }
+    var pl = el('fe-plus');
+    if (pl) { pl.disabled = b; }
+  }
+
+  // Message de resultat en francais simple.
+  function messageResultat() {
+    var cand = candidats().slice(0, etat.nbAffiches);
+    var trouves = visibles();
+    var nonClos = trouves.filter(function (o) { return etat.statuts[o.of].cloture !== true; }).length;
+    var masques = inclureNonClotures() ? 0 : cand.filter(function (o) { var st = etat.statuts[o.of]; return st && st.cloture !== true; }).length;
+    var reste = etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches;
+    var suite = reste > 0 ? ' Clique sur « ' + (rechercheSaisie() ? 'Afficher plus de résultats' : 'Afficher des OF plus anciens') + ' » pour continuer.' : '';
+    var note = etat.regroupee ? ' (liste Foxyz regroupée : lecture commande par commande)' : '';
+    if (rechercheSaisie()) {
+      if (!trouves.length && reste <= 0) {
+        var lignes = etat.regroupee ? etat.cmdesListe : (etat.t9 || []);
+        var maxOf = 0, maxCmde = 0;
+        lignes.forEach(function (o) { if (o.of > maxOf) { maxOf = o.of; } if (o.cmde > maxCmde) { maxCmde = o.cmde; } });
+        message('Aucun OF ne correspond à « ' + etat.q + ' ». (Liste Foxyz lue : ' + lignes.length + (etat.regroupee ? ' commandes' : ' lignes') + ', OF jusqu\'au ' + maxOf + ', commandes jusqu\'à la ' + maxCmde + '. Si ta liste « Commande client » est filtrée, enlève le filtre.)' + note, 'attention');
+        return;
+      }
+      message(trouves.length + (trouves.length > 1 ? ' OF trouvés' : ' OF trouvé') + ' pour « ' + etat.q + ' »' + (nonClos ? ' — dont ' + nonClos + ' pas encore clôturé' + (nonClos > 1 ? 's' : '') : '') + '.' + suite + note);
+      return;
+    }
+    message(trouves.length + (trouves.length > 1 ? ' OF clôturés affichés' : ' OF clôturé affiché') + (masques ? ' — ' + masques + ' OF pas encore clôturés masqués (coche « inclure les OF non clôturés » pour les voir)' : '') + '.' + (suite || (reste <= 0 ? ' Fin de la liste.' : '')) + note);
   }
 
   function chargerListe(depuisDebut) {
+    if (etat.occupe) { return; }
     if (depuisDebut) {
       etat.q = val('fe-q');
       var n = parseInt(val('fe-n'), 10);
       etat.n = n > 0 ? n : NB_OF_DEFAUT;
     }
+    setOccupe(true);
     message('Lecture de la liste des commandes...');
     chargerT9().then(function () {
       if (etat.regroupee) { return chargerListeRegroupee(depuisDebut); }
@@ -516,15 +562,12 @@
       var cand = candidats();
       var lot = cand.slice(etat.nbAffiches, etat.nbAffiches + nbParLot());
       etat.nbAffiches += lot.length;
-      return pool(lot, chargerStatut, MAX_PARALLELE, function (f, t) { message('Controle de la cloture des OF : ' + f + ' / ' + t); });
+      return pool(lot, chargerStatut, MAX_PARALLELE, function (f, t) { message('Contrôle de la clôture des OF : ' + f + ' / ' + t); });
     }).then(function () {
+      etat.charge = true;
       rendreListe();
-      var controles = candidats().slice(0, etat.nbAffiches);
-      var masques = controles.filter(function (o) { var st = etat.statuts[o.of]; return st && st.cloture !== true; }).length;
-      var reste = etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches;
-      var unite = etat.regroupee ? 'commandes' : 'OF';
-      message(visibles().length + ' OF affiches' + (!etat.nc && masques ? ' — ' + masques + ' non cloturés masqués (cocher « Inclure les OF non cloturés »)' : '') + (reste > 0 ? ' — ' + reste + ' ' + unite + ' restant(e)s a lire' : ' — recherche terminee') + (etat.regroupee ? ' (liste Foxyz regroupée : lecture commande par commande)' : '') + '.');
-    }).catch(function (e) { message(e.message, true); });
+      messageResultat();
+    }).catch(function (e) { message(e.message, true); }).then(function () { setOccupe(false); });
   }
 
   // =========================================================================
@@ -569,10 +612,10 @@
     var c = el('fe-corps');
     c.innerHTML =
       '<div class="fe-barre">' +
-      '<input id="fe-q" type="search" placeholder="N° OF, N° commande, client, reference..." style="width:300px" value="' + esc(etat.q) + '">' +
+      '<input id="fe-q" type="search" placeholder="Tape un n° d\'OF, un n° de commande ou un nom de client" style="width:360px" value="' + esc(etat.q) + '">' +
       '<label>OF a controler : <input id="fe-n" type="number" min="5" max="200" value="' + etat.n + '" style="width:60px"></label>' +
-      '<label><input id="fe-nc" type="checkbox"' + (etat.nc ? ' checked' : '') + '> Inclure les OF non cloturés</label>' +
-      '<button class="fe-btn" id="fe-charger">Charger</button>' +
+      '<label><input id="fe-nc" type="checkbox"' + (etat.nc ? ' checked' : '') + '> Sans recherche : inclure les OF non clôturés</label>' +
+      '<button class="fe-btn" id="fe-charger">Rechercher</button>' +
       '</div>' +
       '<div id="fe-msg" style="min-height:18px;font-size:12px;color:#555"></div>' +
       '<div id="fe-liste"></div>' +
@@ -580,11 +623,12 @@
     el('fe-charger').addEventListener('click', function () { chargerListe(true); });
     el('fe-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { chargerListe(true); } });
     el('fe-nc').addEventListener('change', function () { etat.nc = el('fe-nc').checked; rendreListe(); });
-    if (etat.t9 && etat.nbAffiches) { rendreListe(); }
+    // la liste se remplit toute seule a l'ouverture (derniers OF clotures)
+    if (etat.t9 && etat.nbAffiches) { rendreListe(); messageResultat(); } else { chargerListe(true); }
   }
 
   function visibles() {
-    var inclureNC = etat.nc;
+    var inclureNC = inclureNonClotures();
     var cand = candidats().slice(0, etat.nbAffiches);
     return cand.filter(function (o) {
       var s = etat.statuts[o.of];
@@ -606,7 +650,7 @@
         '<td>' + esc(s.titre || (o.repere + ' ' + o.indus)) + '</td><td>' + statut + '</td></tr>';
     });
     h += '</table>';
-    if (!v.length) { h = '<p>Aucun OF a afficher. Lance « Charger » (ou coche « Inclure les OF non cloturés »).</p>'; }
+    if (!v.length) { h = '<p style="color:#555">' + (!etat.charge ? 'Lecture en cours...' : (rechercheSaisie() ? 'Aucun résultat pour cette recherche.' : 'Aucun OF clôturé parmi ceux contrôlés. Clique sur « Afficher des OF plus anciens » ou coche « inclure les OF non clôturés ».')) + '</p>'; }
     liste.innerHTML = h;
     [].slice.call(liste.querySelectorAll('.fe-sel')).forEach(function (cb) {
       cb.addEventListener('change', function () {
@@ -623,10 +667,8 @@
     if (!p) { return; }
     var n = Object.keys(etat.selection).length;
     var reste = !etat.t9 ? 0 : (etat.regroupee ? cmdesNonLues().length : candidats().length - etat.nbAffiches);
-    var lot = etat.regroupee ? nbCmdesParLot() : nbParLot();
-    var unite = etat.regroupee ? 'commandes' : 'OF';
     p.innerHTML = '<div class="fe-barre">' +
-      (reste > 0 ? '<button class="fe-btn sec" id="fe-plus">Controler les ' + Math.min(lot, reste) + ' ' + unite + ' suivant(e)s (' + reste + ' restant(e)s)</button>' : '') +
+      (reste > 0 ? '<button class="fe-btn sec" id="fe-plus"' + (etat.occupe ? ' disabled' : '') + '>' + (rechercheSaisie() ? 'Afficher plus de résultats' : (etat.regroupee ? 'Afficher des commandes plus anciennes' : 'Afficher des OF plus anciens')) + ' (' + reste + ' restant' + (reste > 1 ? 's' : '') + ')</button>' : '') +
       '<button class="fe-btn sec" id="fe-vider"' + (n ? '' : ' disabled') + '>Tout deselectionner</button>' +
       '<button class="fe-btn" id="fe-prep"' + (n ? '' : ' disabled') + '>Preparer ' + n + ' etiquette(s)</button>' +
       '</div><div id="fe-alerte"></div>';
