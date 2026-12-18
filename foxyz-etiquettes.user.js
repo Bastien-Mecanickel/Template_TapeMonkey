@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Etiquettes DYMO
 // @namespace    mecanickel
-// @version      0.11
+// @version      0.12
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-etiquettes.user.js
 // @description  Etiquettes de livraison 54 x 101 mm (DYMO LabelWriter) a partir des OF clotures, sans ressaisie. Lecture seule.
@@ -14,6 +14,10 @@
 
 /*
   CHANGELOG
+  0.12 (2026-12-21) Barres d'action toujours visibles : en bas de la liste (« Voir les etiquettes »...) et en haut de l'apercu
+      (« Imprimer »...), meme quand la liste defile.
+      Designation : si la ligne du commentaire est « MOT(S) - libelle » (1 a 3 mots avant un tiret entoure d'espaces,
+      ex. « Regarnissage - pince prise flacons »), on garde exactement ce qui suit le tiret ; sinon description simplifiee.
   0.11 (2026-12-21) Plus de case « inclure les OF non clotures » : la liste montre les 40 derniers OF (avec leur statut) ;
       autre chose = recherche. « OF a afficher » (dans « Options »). Parcours en 3 etapes, boutons reformules
       (« Voir les etiquettes »), « Tout cocher », aide sous la liste.
@@ -102,6 +106,12 @@
     var t = premiereLigne(commentaire);
     t = t.replace(/\s+(Mati[eè]re|Mat[eé]riau)\b.*$/i, '');
     t = t.replace(/\s+R[eèé]f\b.*$/i, '');
+    // Libelle impose par Bastien : « Regarnissage - pince prise flacons » => on garde ce qui suit le 1er tiret
+    // (1 a 3 mots avant le tiret, tiret entoure d'espaces), tel qu'ecrit, en majuscules.
+    var tiret = /^([^-–—]{1,40}?)\s+[-–—]\s+(.+)$/.exec(t);
+    if (tiret && tiret[1].trim().split(/\s+/).length <= 3) {
+      return tiret[2].replace(/[\s.,;:-]+$/, '').replace(/\s+/g, ' ').trim().toLocaleUpperCase('fr-FR');
+    }
     t = t.replace(/^(?:(?:[eé]tude|r[eé]alisation|regarnissage|fabrication|usinage|conception|modification|reprise)\s+(?:et\s+)?)+/i, '');
     var pluriel = false;
     t = t.replace(/^(?:(des|du|de)\s+|d['’]\s*)/i, function (x, mot) {
@@ -591,6 +601,8 @@
       '#fe-panneau .fe-carte input.fe-in{width:calc(100% - 195px);margin:2px 0;} ' +
       '#fe-panneau .fe-alerte{background:#fff3e0;border-left:4px solid ' + ORANGE + ';padding:4px 8px;margin:4px 0;font-size:12px;}' +
       '#fe-panneau .fe-barre{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0;}' +
+      '#fe-panneau #fe-pied{position:sticky;bottom:-12px;background:#fff;border-top:1px solid #ddd;padding:6px 0 10px;z-index:3;}' +
+      '#fe-panneau .fe-haut{position:sticky;top:-12px;background:#fff;padding-top:12px;margin-top:-12px;border-bottom:1px solid #ddd;z-index:3;}' +
       '#fe-panneau .fe-etapes{display:flex;gap:8px;align-items:center;margin:2px 0 8px;font-size:13px;color:#999;}' +
       '#fe-panneau .fe-etapes .on{color:' + ORANGE + ';font-weight:bold;} #fe-panneau .fe-etapes .sep{color:#ccc;}';
     document.head.appendChild(s);
@@ -765,10 +777,10 @@
 
   function ecranApercu() {
     var c = el('fe-corps');
-    var h = htmlEtapes(2) + '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour au choix des OF</button>' +
+    var h = '<div class="fe-haut">' + htmlEtapes(2) + '<div class="fe-barre"><button class="fe-btn sec" id="fe-retour">&larr; Retour au choix des OF</button>' +
       '<label><input type="checkbox" id="fe-pivot"> Etiquette en portrait (pivoter de 90°) si le pilote l\'impose</label>' +
       '<button class="fe-btn sec" id="fe-rafraichir" title="Relit les commandes apres une modification dans Foxyz">&#8635; Rafraichir la selection</button>' +
-      '<button class="fe-btn" id="fe-imprimer">3. Imprimer ' + etat.etiquettes.length + ' étiquette' + (etat.etiquettes.length > 1 ? 's' : '') + '</button><span id="fe-rafraichi" style="font-size:12px;color:#555"></span></div>' +
+      '<button class="fe-btn" id="fe-imprimer">3. Imprimer ' + etat.etiquettes.length + ' étiquette' + (etat.etiquettes.length > 1 ? 's' : '') + '</button><span id="fe-rafraichi" style="font-size:12px;color:#555"></span></div></div>' +
       '<div id="fe-calage-zone"></div>' +
       '<p style="font-size:12px;color:#555">Champs modifiables avant impression. Dans la boite d\'impression : papier « 30323 Shipping » (54 x 101 mm), echelle 100 %. Si l\'impression est decalee, regle le calage avec le calibrage.</p>';
     etat.etiquettes.forEach(function (e, i) {

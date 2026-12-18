@@ -27,6 +27,17 @@ t('pluriel : gommes -> gomme, seulement le 1er mot (+ adjectif)', function () {
 t('Etude et realisation', function () { eq(L.designationPropre('Etude et Réalisation d\'un jeu de mors'), 'JEU DE MORS'); });
 t('1re ligne non vide', function () { eq(L.designationPropre('\n\nRéalisation d\'un godet\nMatière : PU 60'), 'GODET'); });
 t('vide', function () { eq(L.designationPropre(''), ''); });
+t('tiret : on garde ce qui suit, tel qu\'ecrit', function () {
+  eq(L.designationPropre('Regarnissage - Pince prise flacons Ø20 depacker verre IMA'), 'PINCE PRISE FLACONS Ø20 DEPACKER VERRE IMA');
+  eq(L.designationPropre('Étude et réalisation - jeu de mors - version 2\nMatière : PU 80 shr A'), 'JEU DE MORS - VERSION 2');
+  eq(L.designationPropre('Regarnissage – mors de pince'), 'MORS DE PINCE');
+});
+t('tiret : plus de 3 mots avant le tiret => description simplifiee', function () {
+  eq(L.designationPropre('Réalisation d\'une pince de prise - ligne P05'), 'PINCE DE PRISE - LIGNE P05');
+});
+t('pas de tiret entoure d\'espaces (E-445-01, Ø13-5) : inchange', function () {
+  eq(L.designationPropre('Réalisation d\'un mors E-445-01 pour Ø13-5'), 'MORS E-445-01 POUR Ø13-5');
+});
 t('commentaire qui commence par Ref MECANICKEL : pas de designation', function () {
   eq(L.designationPropre('Réf MECANICKEL : D-039-01'), '');
   eq(L.designationPropre('Réf MECANICKEL : B-082-02\nRéalisation d\'une gomme'), 'GOMME');
