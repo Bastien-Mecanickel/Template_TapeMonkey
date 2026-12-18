@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz - Date de paiement client
 // @namespace    mecanickel
-// @version      0.1
+// @version      0.2
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-date-paiement.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-date-paiement.user.js
 // @description  Donne la date de paiement d'une facture selon les conditions de reglement du client (lecture seule)
@@ -14,6 +14,8 @@
 
 /*
   CHANGELOG
+  0.2 (18/12/2026) : bouton Rafraichir (remet a zero : date du jour, client du BL ouvert s'il y en a un)
+    et remise a zero complete a la fermeture, pour laisser l'outil ouvert et passer d'un BL a l'autre.
   0.1 (18/12/2026) : premiere version.
     - Client lu sur le BL ouvert (#id_entreprise / #mode_entreprise), sinon saisie avec suggestions.
     - Date de facture = aujourd'hui par defaut. Resultat : date de paiement + date de facture
@@ -219,7 +221,8 @@
       'box-shadow:0 4px 18px rgba(0,0,0,.25);z-index:99999;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#222;}',
       '#fzdp_entete{display:flex;align-items:center;justify-content:space-between;background:', ORANGE, ';color:#fff;',
       'padding:8px 10px;border-radius:5px 5px 0 0;font-weight:bold;font-size:13px;}',
-      '#fzdp_fermer{cursor:pointer;background:none;border:none;color:#fff;font-size:18px;line-height:1;padding:0 2px;}',
+      '#fzdp_fermer,#fzdp_rafraichir{cursor:pointer;background:none;border:none;color:#fff;font-size:18px;line-height:1;padding:0 2px;}',
+      '#fzdp_boutons{display:flex;gap:8px;align-items:center;}',
       '#fzdp_corps{padding:10px;}',
       '.fzdp_lib{display:block;color:#555;margin:8px 0 3px;}',
       '#fzdp_corps input[type=search],#fzdp_corps input[type=date]{width:100%;box-sizing:border-box;padding:5px 6px;',
@@ -249,7 +252,9 @@
     panneau.id = 'fzdp_panneau';
     panneau.innerHTML = [
       '<div id="fzdp_entete"><span>Date de paiement client</span>',
-      '<button id="fzdp_fermer" title="Fermer">', String.fromCharCode(215), '</button></div>',
+      '<span id="fzdp_boutons">',
+      '<button id="fzdp_rafraichir" title="Rafra\u00eechir : remet \u00e0 z\u00e9ro et relit le BL ouvert">', String.fromCharCode(8635), '</button>',
+      '<button id="fzdp_fermer" title="Fermer">', String.fromCharCode(215), '</button></span></div>',
       '<div id="fzdp_corps">',
       '<label class="fzdp_lib" for="fzdp_client">Client <span id="fzdp_bl" class="fzdp_lien" style="float:right"></span></label>',
       '<input type="search" id="fzdp_client" placeholder="Premiers caract\u00e8res du nom" autocomplete="off">',
@@ -263,6 +268,7 @@
     document.body.appendChild(panneau);
 
     panneau.querySelector('#fzdp_fermer').addEventListener('click', fermerPanneau);
+    panneau.querySelector('#fzdp_rafraichir').addEventListener('click', reinitialiser);
     panneau.querySelector('#fzdp_client').addEventListener('input', surSaisieClient);
     panneau.querySelector('#fzdp_date').addEventListener('input', afficherResultat);
     panneau.querySelector('#fzdp_date').addEventListener('change', afficherResultat);
@@ -357,17 +363,29 @@
   // =========================================================================
   // OUVERTURE / FERMETURE
   // =========================================================================
-  function ouvrirPanneau() {
-    if (!panneau) { construirePanneau(); }
-    panneau.style.display = 'block';
+  // Remise a zero : client vide, date du jour, puis client du BL ouvert s'il y en a un.
+  function reinitialiser() {
+    clientChoisi = null;
+    el('fzdp_client').value = '';
+    el('fzdp_suggestions').innerHTML = '';
+    el('fzdp_cond').innerHTML = '';
+    el('fzdp_resultat').innerHTML = '';
     el('fzdp_date').value = dateISOAujourdhui();
-    chargerClients();   // prechargement en arriere-plan
     var bl = rafraichirLienBL();
     if (bl) { utiliserClientDuBL(); } else { el('fzdp_client').focus(); }
   }
 
+  function ouvrirPanneau() {
+    if (!panneau) { construirePanneau(); }
+    panneau.style.display = 'block';
+    chargerClients();   // prechargement en arriere-plan (mis en cache)
+    reinitialiser();
+  }
+
   function fermerPanneau() {
-    if (panneau) { panneau.style.display = 'none'; }
+    if (!panneau) { return; }
+    panneau.style.display = 'none';
+    reinitialiser();    // la prochaine ouverture repart de zero
   }
 
   // =========================================================================
@@ -388,7 +406,7 @@
 
   waitForReady().then(function () {
     connecterHub({ id: 'date_paiement', label: 'Date de paiement client', icone: 'DP', categorie: 'utilitaire', onOpen: ouvrirPanneau });
-    console.log('[Foxyz-date-paiement] v0.1 enregistre dans le hub');
+    console.log('[Foxyz-date-paiement] v0.2 enregistre dans le hub');
   });
 
 })();
