@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.5.0
+// @version      1.5.1
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -44,6 +44,8 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.5.1  - 2026-12-23 - Notion optionnel : les boutons « + Notion » s'affichent seulement si le
+ *          script foxyz-notion-relais.user.js est installé. Rien à régler sur les autres postes.
  *  1.5.0  - 2026-12-23 - Tâches créées dans Notion (base TACHES) au lieu de Todoist, via le script
  *          foxyz-notion-relais.user.js. Sans date : la planification est faite par un autre outil.
  *          Priorité rouge P1, orange P2, à anticiper P3, sinon P4. Réglages Todoist retirés, jeton
@@ -1782,16 +1784,24 @@
     });
   }
 
+  /** Mémorise l'état du relais. Tableau redessiné seulement si les boutons « + Notion » changent. */
+  function noterRelais(present, jeton) {
+    var change = present !== (relais.present === true);
+    relais = { present: present, jeton: jeton };
+    rendreReglages();
+    if (change) { rendre(); }
+  }
+
   function lireEtatRelais() {
-    return appelRelais('etat', null, 1500).then(function (r) { relais = { present: true, jeton: !!r.jeton }; },
-      function () { relais = { present: false, jeton: false }; });
+    return appelRelais('etat', null, 1500).then(function (r) { noterRelais(true, !!r.jeton); },
+      function () { noterRelais(false, false); });
   }
 
   // Le relais prévient quand le jeton est saisi ou oublié.
   document.addEventListener('foxyz-notion-reponse', function (ev) {
     var r = null;
     try { r = JSON.parse(ev.detail); } catch (e) { return; }
-    if (r && r.id === 'etat') { relais = { present: true, jeton: !!r.jeton }; rendreReglages(); }
+    if (r && r.id === 'etat') { noterRelais(true, !!r.jeton); }
   });
 
   function parser(html) {
@@ -2224,7 +2234,7 @@
       } else if (a === 'notion-jeton') {
         appelRelais('reglages', null, 1500).catch(function (e) { toast(e.message, false); });
       } else if (a === 'notion-etat') {
-        lireEtatRelais().then(rendreReglages);
+        lireEtatRelais();
       }
     });
 
@@ -2282,7 +2292,7 @@
 
   function rendreReglages() {
     if (!refs) { return; }
-    if (relais.present === null) { relais.present = false; lireEtatRelais().then(rendreReglages); }
+    if (relais.present === null) { relais.present = false; lireEtatRelais(); }
     var cles = Object.keys(reglages.ignores);
     var articles = cles.filter(function (k) { return k.indexOf('*|a:') === 0; });
     var nbIgn = cles.length - articles.length;
@@ -2302,7 +2312,7 @@
       ' <button class="sof-btn" data-action="relire" title="Relit toutes les fiches CF et consultation (~800 lectures, ~1 min)">Relire toutes les CF et consultations</button></div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #ddd;"><b>Tâches Notion (base TACHES)</b> : ' +
       (!relais.present
-        ? '<span style="color:#B71C1C;">relais absent</span> — installe foxyz-notion-relais.user.js dans Tampermonkey, puis recharge la page. ' +
+        ? '<span style="color:#777;">relais non installé, boutons « + Notion » masqués (facultatif : script foxyz-notion-relais.user.js)</span> ' +
           '<button class="sof-btn" data-action="notion-etat">Vérifier à nouveau</button>'
         : (relais.jeton ? '<span style="color:#2E7D32;">prêt, jeton enregistré</span> ' : '<span style="color:#B71C1C;">jeton à saisir</span> ') +
           '<button class="sof-btn" data-action="notion-jeton">Jeton Notion…</button>') +
@@ -2353,6 +2363,7 @@
       refs.horodatage.textContent = 'Chargé le ' + formatDate(etat.horodatage) + ' à ' + etat.horodatage.toTimeString().slice(0, 5) +
         ' (' + d.stats.requetes + ' requêtes, ' + (d.stats.duree / 1000).toFixed(1) + ' s, ' + d.stats.cf + ' CF, ' + d.stats.consultations + ' consultations)';
       rendre();
+      lireEtatRelais();   // au 1er affichage, le relais n'était peut-être pas encore démarré
     } catch (e) {
       if (!refs) { return; }
       etat.donnees = null;
@@ -2509,10 +2520,10 @@
     refs.selection.innerHTML = n
       ? '<b>' + n + ' ligne(s) sélectionnée(s)</b>' +
         '<button class="sof-btn" data-sel-action="mail" title="Ouvre un mail pré-rempli dans ta messagerie (destinataire à choisir)">✉ Un mail pour la sélection</button>' +
-        '<button class="sof-btn" data-sel-action="notion">+ ' + n + ' tâche(s) Notion</button>' +
+        (relais.present ? '<button class="sof-btn" data-sel-action="notion">+ ' + n + ' tâche(s) Notion</button>' : '') +
         '<span class="sof-mini" data-sel-action="tout">cocher toutes les lignes affichées</span>' +
         '<span class="sof-mini" data-sel-action="vider">vider la sélection</span>'
-      : '<span style="color:#555;font-size:12px;">Export : coche des lignes (ou une commande) pour un mail groupé ou des tâches Notion, ou utilise ✉ / + Notion sur une ligne.</span>' +
+      : '<span style="color:#555;font-size:12px;">Export : coche des lignes (ou une commande) pour un mail groupé' + (relais.present ? ' ou des tâches Notion, ou utilise ✉ / + Notion' : ', ou utilise ✉') + ' sur une ligne.</span>' +
         '<span class="sof-mini" data-sel-action="tout">cocher toutes les lignes affichées</span>';
   }
 
@@ -2522,7 +2533,7 @@
     return '<div style="margin-top:4px;font-size:11px;color:#777;">' +
       '<label style="cursor:pointer;"><input type="checkbox" data-sel="' + esc(l.idLigne) + '"' + (etat.selection[l.idLigne] ? ' checked' : '') + ' style="vertical-align:middle;margin:0 2px 0 0;"> sélection</label>' +
       '<span class="sof-mini" data-export="mail" data-ligne="' + esc(l.idLigne) + '" title="Mail pré-rempli au collaborateur (besoins traités ? avancement ?)">✉ mail</span>' +
-      '<span class="sof-mini" data-export="notion" data-ligne="' + esc(l.idLigne) + '" title="Créer UNE tâche Notion pour cette ligne d\'OF (Cde / OF / client / repère)">+ Notion (OF)</span>' +
+      (!relais.present ? '' : '<span class="sof-mini" data-export="notion" data-ligne="' + esc(l.idLigne) + '" title="Créer UNE tâche Notion pour cette ligne d\'OF (Cde / OF / client / repère)">+ Notion (OF)</span>') +
       (e.mail ? ' <span title="Mail préparé">✉ ' + quand(e.mail) + '</span>' : '') +
       (e.notion || e.todoist ? ' <span title="Tâche créée (' + (e.notion ? 'Notion' : 'Todoist') + ')">☑ ' + quand(e.notion || e.todoist) + '</span>' : '') +
       '</div>';
@@ -2585,7 +2596,7 @@
       var envM = (envois[l.idLigne] || {})['mail|' + b.cle];
       var mailB = '<span class="sof-mini" data-export="mail-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Mail pré-rempli pour ce besoin seulement (destinataire à choisir dans la messagerie)">✉ mail</span>' +
         (envM ? ' <span style="font-size:11px;color:#777;" title="Mail préparé">✉ ' + formatDate(new Date(envM)) + '</span>' : '');
-      var todo = mailB + '<span class="sof-mini" data-export="notion-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Notion pour ce besoin seulement">+ Notion</span>' +
+      var todo = mailB + (!relais.present ? '' : '<span class="sof-mini" data-export="notion-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Notion pour ce besoin seulement">+ Notion</span>') +
         (envB ? ' <span style="font-size:11px;color:#777;" title="Tâche créée (' + (envN ? 'Notion' : 'Todoist') + ')">☑ ' + formatDate(new Date(envB)) + '</span>' : '');
       // Besoin couvert par une CF : rayé, il est réglé côté achats (v1.3.9).
       if (couv[i].length) { txt = '<span style="text-decoration:line-through;color:#888;">' + txt + '</span>'; }
@@ -3415,6 +3426,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.5.0');
+    console.log('[Foxyz-suivi-of] pret v1.5.1');
   });
 })();

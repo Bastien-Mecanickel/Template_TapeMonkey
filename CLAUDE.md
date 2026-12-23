@@ -22,6 +22,7 @@ Ce dossier est un repo Git et la **seule source de vérité** des userscripts Fo
 | `foxyz-maj-delais.user.js` | MAJ délais commandes (délai négocié des lignes en cours) |
 | `foxyz-retours-fournisseurs.user.js` | Retours fournisseurs : tri des retours de consultation et AR de commande fournisseur (lecture seule en v0.1) |
 | `foxyz-etiquettes.user.js` | Étiquettes DYMO 54×101 depuis les OF clôturés (lecture seule, impression navigateur, calage par PC) |
+| `foxyz-notion-relais.user.js` | Relais Notion : crée dans TACHES les tâches demandées par le Suivi OF (pas d'entrée dans le Hub) |
 
 ## Documentation par outil
 Le point d'entrée de chaque outil est **son dossier**, à côté de `_GitHub/` (`../../<dossier>/`). Chaque dossier a un `CLAUDE.md` qui renvoie vers le script de ce repo. Si tu es lancé depuis le repo, lis le `CLAUDE.md` de l'outil concerné avant de le modifier (et demande lequel si la demande ne le nomme pas).
