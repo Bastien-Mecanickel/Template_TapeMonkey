@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Foxyz — Suivi OF (pense-bête CF)
 // @namespace    mecanickel
-// @version      1.4.9
+// @version      1.5.0
 // @updateURL    https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @downloadURL  https://raw.githubusercontent.com/Bastien-Mecanickel/Template_TapeMonkey/main/foxyz-suivi-of.user.js
 // @description  Tableau des OF en cours par commercial : besoins, CF rattachées, consultations, CF non rattachées et pistes, alertes. LECTURE SEULE.
@@ -34,8 +34,8 @@
  *    - ../Formulaires/consultation.php?id_consultation=N          (affectations, marqueur « Envoyé par mail » ; mise en cache)
  *  Le HTML reçu est lu avec DOMParser (aucun script exécuté, rien injecté).
  *  Aucun POST vers Foxyz, aucun formulaire modifié, aucun bouton d'action cliqué.
- *  EXCEPTION v1.3 (choix de Bastien) : appelTodoist() fait des GET/POST vers
- *  https://api.todoist.com/api/v1 (projets, création de tâche), uniquement sur clic
+ *  EXCEPTION v1.5 (choix de Bastien) : tâches Notion. Ce script n'appelle pas Notion : il
+ *  transmet la tâche à foxyz-notion-relais.user.js (appelRelais), uniquement sur clic
  *  de l'utilisateur. Le mail passe par un lien mailto: (rien n'est envoyé par l'outil).
  *  Les liens ouvrent la fiche native dans un NOUVEL ONGLET : l'onglet charge
  *  Foxyz puis appelle ouvrir_popup_total(fiche), comme un clic de l'utilisateur.
@@ -44,6 +44,11 @@
  * ============================================================================
  *
  *  CHANGELOG
+ *  1.5.0  - 2026-12-23 - Tâches créées dans Notion (base TACHES) au lieu de Todoist, via le script
+ *          foxyz-notion-relais.user.js. Sans date : la planification est faite par un autre outil.
+ *          Priorité rouge P1, orange P2, à anticiper P3, sinon P4. Réglages Todoist retirés, jeton
+ *          Todoist effacé du navigateur. « Revenir au Suivi OF » : confirmation dans la fenêtre
+ *          de l'outil, plus de window.confirm (bloqué par Firefox à l'usage).
  *  1.4.9  - 2026-12-11 - À approvisionner : « Revenir au Suivi OF » demande confirmation si le
  *          panneau Foxyz contient des lignes. Si oui, la page est rechargée (lignes non
  *          enregistrées abandonnées, aucun enregistrement) et le Suivi OF rouvert sur l'onglet
@@ -1401,55 +1406,35 @@
     return 'mailto:?subject=' + encodeURIComponent(sujet) + '&body=' + encodeURIComponent(corps);
   }
 
-  var PRIORITE_TODOIST = { rouge: 4, orange: 3, anticiper: 2 };   // 4 = P1 dans Todoist
+  var PRIORITE_NOTION = { rouge: 'P1', orange: 'P2', anticiper: 'P3' };   // sinon P4
 
-  function descriptionTodoist(lignes, resume, lienOF) {
-    var desc = lignes.slice();
-    if (resume.dateClient) { desc.push('Date client : ' + resume.dateClient); }
-    if (lienOF) { desc.push('Ouvrir l\'OF dans Foxyz : ' + lienOF); }
-    return desc.join(SAUT);
+  function detailsTache(lignes, resume) {
+    return lignes.concat(resume.dateClient ? ['Date client : ' + resume.dateClient] : []);
   }
 
-  /** Échéance Todoist : lendemain 9 h (heure locale), en UTC RFC3339 (due_datetime). */
-  function echeanceDemain9h(aujourdhui) {
-    var d = new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate() + 1, 9, 0, 0);
-    return d.toISOString().replace(/\.\d{3}Z$/, 'Z');
-  }
-
-  /**
-   * Tâche Todoist (API v1) pour une ligne d'OF : une seule ligne commençant par
-   * la commande (« Cde 177 — OF 462 — client — repère »), échéance lendemain 9 h.
-   */
-  function tacheTodoist(resume, niveau, aujourdhui, lienOF) {
+  /** Tâche Notion pour une ligne d'OF : « Cde 177 — OF 462 — client — repère ». */
+  function tacheOF(resume, niveau, lienOF) {
     return {
-      content: resume.titre.replace(' / OF ', ' — OF '),
-      description: descriptionTodoist([], resume, lienOF),
-      priority: PRIORITE_TODOIST[niveau] || 1,
-      due_datetime: echeanceDemain9h(aujourdhui)
+      titre: resume.titre.replace(' / OF ', ' — OF '),
+      priorite: PRIORITE_NOTION[niveau] || 'P4',
+      details: detailsTache([], resume),
+      lien: lienOF || ''
     };
   }
 
-  /**
-   * Tâche Todoist pour UN besoin : commence par la commande puis le nom du
-   * besoin (« Cde 177 — 218703-3X8 (GOUPILLE …) »), échéance lendemain 9 h.
-   */
-  function tacheTodoistBesoin(resume, b, couvert, niveau, aujourdhui, lienOF) {
+  /** Tâche Notion pour UN besoin : « Cde 177 — 218703-3X8 (GOUPILLE …) ». */
+  function tacheBesoin(resume, b, couvert, niveau, lienOF) {
     var cde = resume.titre.split(' / ')[0];
     var ofClient = resume.titre.split(' — ').slice(0, 2).join(' — ').replace(/^Cde [^/]+\/ /, '');
     return {
-      content: cde + ' — ' + b.libelle,
-      description: descriptionTodoist([
+      titre: cde + ' — ' + b.libelle,
+      priorite: couvert ? 'P4' : (PRIORITE_NOTION[niveau] || 'P4'),
+      details: detailsTache([
         (couvert ? 'Suivre la CF de ' : 'Passer la CF pour ') + (b.qte ? b.qte + ' ' + b.unite + ' ' : '') + b.libelle,
         ofClient
-      ], resume, lienOF),
-      priority: couvert ? 1 : (PRIORITE_TODOIST[niveau] || 1),
-      due_datetime: echeanceDemain9h(aujourdhui)
+      ], resume),
+      lien: lienOF || ''
     };
-  }
-
-  /** Projet / section par défaut : premier nom qui correspond au motif (insensible à la casse). */
-  function trouverParNom(liste, motif) {
-    return (liste || []).filter(function (x) { return motif.test(String(x.name || '')); })[0] || null;
   }
 
   // ---------------------------------------------------------------- approvisionnement (v1.4)
@@ -1701,12 +1686,10 @@
   }
   function sauverReglages() { ecrireLocal(CLE_REGLAGES, reglages); }
 
-  // Todoist (v1.3) : jeton saisi par l'utilisateur, gardé dans CE navigateur seulement.
-  var CLE_TODOIST = 'foxyz_suivi_of_todoist_v1';
+  // Todoist abandonné (v1.5) : son jeton ne doit pas rester dans le navigateur.
+  try { localStorage.removeItem('foxyz_suivi_of_todoist_v1'); } catch (e) { /* stockage indisponible */ }
   var CLE_ENVOIS = 'foxyz_suivi_of_envois_v1';
-  var todoist = lireLocal(CLE_TODOIST, null) || { jeton: '', projet: '', projets: [] };
-  function sauverTodoist() { ecrireLocal(CLE_TODOIST, todoist); }
-  var envois = lireLocal(CLE_ENVOIS, null) || {};   // idLigne -> { mail: ts, todoist: ts }
+  var envois = lireLocal(CLE_ENVOIS, null) || {};   // idLigne -> { mail: ts, notion: ts } (todoist : avant la v1.5)
   /** Ligne de CF non rattachée marquée « pour stock » (réglage local, v1.3.16). */
   function cleStock(c) { return 'cfstock|' + c.cf + '|' + c.idLigne; }
   function estStock(c) { return !!reglages.ignores[cleStock(c)]; }
@@ -1764,22 +1747,52 @@
   }
 
   // =========================================================================
-  //  TODOIST — SEULE requête d'écriture du script, et uniquement vers
-  //  api.todoist.com (jamais vers Foxyz). Déclenchée par un clic de l'utilisateur.
+  //  NOTION (v1.5) — aucun appel réseau ici : la demande part vers le script
+  //  foxyz-notion-relais.user.js, par un évènement de la page (texte JSON).
   // =========================================================================
 
-  var API_TODOIST = 'https://api.todoist.com/api/v1';
+  var relais = { present: null, jeton: false };   // present : null = pas encore interrogé
+  var numeroDemande = 0;
 
-  function appelTodoist(methode, chemin, corps) {
-    if (!todoist.jeton) { return Promise.reject(new Error('aucun jeton Todoist : le saisir dans « Alertes ▾ »')); }
-    var opts = { method: methode, headers: { 'Authorization': 'Bearer ' + todoist.jeton }, credentials: 'omit' };
-    if (corps) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(corps); }
-    return fetch(API_TODOIST + chemin, opts).then(function (r) {
-      if (r.status === 401 || r.status === 403) { throw new Error('jeton Todoist refusé (' + r.status + ')'); }
-      if (!r.ok) { throw new Error('Todoist a répondu ' + r.status); }
-      return r.json();
+  /** Demande au relais. Rejette si le relais ne répond pas. */
+  function appelRelais(action, tache, delaiMs) {
+    return new Promise(function (resolve, reject) {
+      var id = 'suivi_of_' + Date.now() + '_' + (++numeroDemande);
+      function fin() { clearTimeout(minuteur); document.removeEventListener('foxyz-notion-reponse', recu); }
+      function recu(ev) {
+        var r = null;
+        try { r = JSON.parse(ev.detail); } catch (e) { return; }
+        if (!r || r.id !== id) { return; }
+        fin();
+        if (r.ok) { resolve(r); return; }
+        var err = new Error(r.erreur || 'erreur du relais Notion');
+        err.arret = !!r.arret;
+        reject(err);
+      }
+      var minuteur = setTimeout(function () {
+        fin();
+        var err = new Error(action === 'creer'
+          ? 'pas de réponse du relais : vérifier dans TACHES avant de recommencer'
+          : 'relais Notion absent : installer foxyz-notion-relais.user.js dans Tampermonkey, puis recharger la page');
+        err.arret = true;
+        reject(err);
+      }, delaiMs);
+      document.addEventListener('foxyz-notion-reponse', recu);
+      document.dispatchEvent(new CustomEvent('foxyz-notion-demande', { detail: JSON.stringify({ id: id, action: action, tache: tache || null }) }));
     });
   }
+
+  function lireEtatRelais() {
+    return appelRelais('etat', null, 1500).then(function (r) { relais = { present: true, jeton: !!r.jeton }; },
+      function () { relais = { present: false, jeton: false }; });
+  }
+
+  // Le relais prévient quand le jeton est saisi ou oublié.
+  document.addEventListener('foxyz-notion-reponse', function (ev) {
+    var r = null;
+    try { r = JSON.parse(ev.detail); } catch (e) { return; }
+    if (r && r.id === 'etat') { relais = { present: true, jeton: !!r.jeton }; rendreReglages(); }
+  });
 
   function parser(html) {
     return new DOMParser().parseFromString(html, 'text/html');
@@ -2142,7 +2155,7 @@
       if (a === 'vider') { etat.selection = {}; rendre(); }
       else if (a === 'tout') { (etat.visibles || []).forEach(function (l) { etat.selection[l.idLigne] = true; }); rendre(); }
       else if (a === 'mail') { exporterMail(ids); }
-      else if (a === 'todoist') { exporterTodoist(ids); }
+      else if (a === 'notion') { exporterNotion(ids); }
     });
     q('familles').onclick = function () {
       r.menufamilles.style.display = r.menufamilles.style.display === 'none' ? 'block' : 'none';
@@ -2190,13 +2203,6 @@
     });
 
     panneauReglages.addEventListener('change', function (ev) {
-      var dr = ev.target.getAttribute('data-r');
-      if (dr === 'projet') {
-        todoist.projet = ev.target.value; sauverTodoist();
-        chargerSectionsTodoist(true).then(rendreReglages, function (e) { toast('Sections Todoist : ' + e.message, false); });
-        return;
-      }
-      if (dr === 'sectionBesoin' || dr === 'sectionOF') { todoist[dr] = ev.target.value; sauverTodoist(); return; }
       var cb = ev.target.closest('[data-regle]');
       if (!cb) { return; }
       reglages.regles[cb.getAttribute('data-regle')] = cb.checked;
@@ -2215,18 +2221,10 @@
         sauverReglages(); rendreReglages(); rendre();
       } else if (a === 'relire') {
         lancerChargement(true);
-      } else if (a === 'todoist-valider') {
-        var champ = panneauReglages.querySelector('[data-r="jeton"]');
-        var v = champ ? champ.value.trim() : '';
-        if (!v) { return; }
-        todoist.jeton = v; todoist.projet = ''; todoist.projets = [];
-        sauverTodoist();
-        chargerProjetsTodoist();
-      } else if (a === 'todoist-projets') {
-        chargerProjetsTodoist();
-      } else if (a === 'todoist-oublier') {
-        todoist = { jeton: '', projet: '', projets: [] };
-        sauverTodoist(); rendreReglages();
+      } else if (a === 'notion-jeton') {
+        appelRelais('reglages', null, 1500).catch(function (e) { toast(e.message, false); });
+      } else if (a === 'notion-etat') {
+        lireEtatRelais().then(rendreReglages);
       }
     });
 
@@ -2246,8 +2244,8 @@
         var typeEx = ex.getAttribute('data-export');
         if (typeEx === 'mail') { exporterMail([ex.getAttribute('data-ligne')]); }
         else if (typeEx === 'mail-besoin') { exporterMailBesoin(ex.getAttribute('data-ligne'), +ex.getAttribute('data-besoin')); }
-        else if (typeEx === 'todoist-besoin') { exporterTodoistBesoin(ex.getAttribute('data-ligne'), +ex.getAttribute('data-besoin')); }
-        else { exporterTodoist([ex.getAttribute('data-ligne')]); }
+        else if (typeEx === 'notion-besoin') { exporterNotionBesoin(ex.getAttribute('data-ligne'), +ex.getAttribute('data-besoin')); }
+        else { exporterNotion([ex.getAttribute('data-ligne')]); }
         return;
       }
       var ig = ev.target.closest('[data-ignorer]');
@@ -2284,6 +2282,7 @@
 
   function rendreReglages() {
     if (!refs) { return; }
+    if (relais.present === null) { relais.present = false; lireEtatRelais().then(rendreReglages); }
     var cles = Object.keys(reglages.ignores);
     var articles = cles.filter(function (k) { return k.indexOf('*|a:') === 0; });
     var nbIgn = cles.length - articles.length;
@@ -2301,65 +2300,13 @@
       '<div>' + nbIgn + ' besoin(s) / alerte(s) ignoré(s) ligne par ligne' +
       (cles.length ? ' <button class="sof-btn" data-action="reactiver">Tout réactiver</button>' : '') +
       ' <button class="sof-btn" data-action="relire" title="Relit toutes les fiches CF et consultation (~800 lectures, ~1 min)">Relire toutes les CF et consultations</button></div>' +
-      '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #ddd;"><b>Todoist</b> ' +
-      (todoist.jeton
-        ? '<span style="color:#2E7D32;">jeton enregistré sur ce poste</span> — projet : <select data-r="projet" style="font-size:12px;">' +
-            '<option value="">Boîte de réception</option>' +
-            (todoist.projets || []).map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === todoist.projet ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
-          '</select>' +
-          ' — section besoins : ' + selectSection('sectionBesoin') +
-          ' — section OF : ' + selectSection('sectionOF') +
-          ' <button class="sof-btn" data-action="todoist-projets">Recharger projets et sections</button>' +
-          ' <button class="sof-btn" data-action="todoist-oublier">Oublier le jeton</button>'
-        : '<input type="password" data-r="jeton" placeholder="Jeton API Todoist" autocomplete="off" style="font-size:12px;width:260px;padding:3px 6px;"> ' +
-          '<button class="sof-btn" data-action="todoist-valider">Valider le jeton</button>' +
-          ' <span style="color:#777;font-size:11px;">Todoist › Paramètres › Intégrations › Développeur › jeton API. Gardé dans ce navigateur uniquement.</span>') +
-      ' <span data-r="todoistmsg" style="font-size:12px;"></span></div>';
-  }
-
-  function selectSection(cle) {
-    return '<select data-r="' + cle + '" style="font-size:12px;"><option value="">(aucune)</option>' +
-      (todoist.sections || []).map(function (s) { return '<option value="' + esc(s.id) + '"' + (s.id === todoist[cle] ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') +
-      '</select>';
-  }
-
-  function listeAPI(rep) {
-    return (Array.isArray(rep) ? rep : (rep.results || [])).map(function (x) { return { id: String(x.id), name: x.name }; });
-  }
-
-  /** Sections du projet choisi ; par défaut « Achats fournisseurs » (besoins) et « Projets » (OF). */
-  function chargerSectionsTodoist(reinitialiser) {
-    if (!todoist.projet) { todoist.sections = []; todoist.sectionBesoin = ''; todoist.sectionOF = ''; sauverTodoist(); return Promise.resolve(); }
-    return appelTodoist('GET', '/sections?project_id=' + encodeURIComponent(todoist.projet)).then(function (rep) {
-      todoist.sections = listeAPI(rep);
-      function garde(cle, motif) {
-        var ok = todoist.sections.some(function (s) { return s.id === todoist[cle]; });
-        if (reinitialiser || !ok) { var s = trouverParNom(todoist.sections, motif); todoist[cle] = s ? s.id : ''; }
-      }
-      garde('sectionBesoin', /achats?\s+fournisseurs?/i);
-      garde('sectionOF', /^projets?$/i);
-      sauverTodoist();
-    });
-  }
-
-  function chargerProjetsTodoist() {
-    var msg = refs && refs.reglages.querySelector('[data-r="todoistmsg"]');
-    if (msg) { msg.textContent = ' Connexion à Todoist…'; msg.style.color = '#555'; }
-    return appelTodoist('GET', '/projects').then(function (rep) {
-      todoist.projets = listeAPI(rep);
-      var nouveau = !todoist.projets.some(function (p) { return p.id === todoist.projet; });
-      if (nouveau) { var p = trouverParNom(todoist.projets, /affaire/i); todoist.projet = p ? p.id : ''; }
-      sauverTodoist();
-      return chargerSectionsTodoist(nouveau);
-    }).then(function () {
-      rendreReglages();
-      var m2 = refs && refs.reglages.querySelector('[data-r="todoistmsg"]');
-      if (m2) { m2.textContent = ' Connecté : ' + todoist.projets.length + ' projet(s), ' + (todoist.sections || []).length + ' section(s) dans le projet.'; m2.style.color = '#2E7D32'; }
-    }).catch(function (e) {
-      if (/refusé/.test(e.message)) { todoist.jeton = ''; sauverTodoist(); rendreReglages(); }
-      var m3 = refs && refs.reglages.querySelector('[data-r="todoistmsg"]');
-      if (m3) { m3.textContent = ' ' + e.message; m3.style.color = '#B71C1C'; }
-    });
+      '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #ddd;"><b>Tâches Notion (base TACHES)</b> : ' +
+      (!relais.present
+        ? '<span style="color:#B71C1C;">relais absent</span> — installe foxyz-notion-relais.user.js dans Tampermonkey, puis recharge la page. ' +
+          '<button class="sof-btn" data-action="notion-etat">Vérifier à nouveau</button>'
+        : (relais.jeton ? '<span style="color:#2E7D32;">prêt, jeton enregistré</span> ' : '<span style="color:#B71C1C;">jeton à saisir</span> ') +
+          '<button class="sof-btn" data-action="notion-jeton">Jeton Notion…</button>') +
+      '</div>';
   }
 
   function fermerPanneau() {
@@ -2506,51 +2453,51 @@
 
   function lienOF(l) { return urlOnglet('../Formulaires/avancement_of.php?id_of=' + l.idOf); }
 
-  /** Une tâche Todoist (une ligne) par ligne d'OF. */
-  function exporterTodoist(ids) {
-    var aujourdhui = new Date();
-    return envoyerTodoist(ids.map(ligneParId).filter(Boolean).map(function (l) {
-      return { ligne: l, cle: 'todoist', tache: tacheTodoist(resumeExport(l, l.eff, reglages.ignores), l.eff.niveau, aujourdhui, lienOF(l)) };
+  /** Une tâche Notion par ligne d'OF. */
+  function exporterNotion(ids) {
+    return envoyerNotion(ids.map(ligneParId).filter(Boolean).map(function (l) {
+      return { ligne: l, cle: 'notion', tache: tacheOF(resumeExport(l, l.eff, reglages.ignores), l.eff.niveau, lienOF(l)) };
     }), true);
   }
 
-  /** Une tâche Todoist pour un besoin précis. */
-  function exporterTodoistBesoin(idLigne, index) {
+  /** Une tâche Notion pour un besoin précis. */
+  function exporterNotionBesoin(idLigne, index) {
     var l = ligneParId(idLigne);
     var b = l && l.besoins[index];
     if (!b) { return; }
     var couvert = couvertureBesoins(l)[index].length > 0;
-    return envoyerTodoist([{ ligne: l, cle: 'todoist|' + b.cle,
-      tache: tacheTodoistBesoin(resumeExport(l, l.eff, reglages.ignores), b, couvert, l.eff.niveau, new Date(), lienOF(l)) }], false);
+    return envoyerNotion([{ ligne: l, cle: 'notion|' + b.cle,
+      tache: tacheBesoin(resumeExport(l, l.eff, reglages.ignores), b, couvert, l.eff.niveau, lienOF(l)) }], false);
   }
 
-  /** Crée les tâches (POST api.todoist.com, séquentiel). */
-  async function envoyerTodoist(items, viderSelection) {
-    if (!items.length) { return; }
-    if (!todoist.jeton) {
-      toast('Saisis d\'abord ton jeton Todoist dans « Alertes ▾ ».', false);
-      refs.reglages.style.display = 'block'; rendreReglages();
-      return;
-    }
-    // Jeton validé avec une version antérieure : projet « Affaire » et sections pas encore lus.
-    if (!todoist.sections) { await chargerProjetsTodoist(); }
-    var ok = 0, echecs = [];
-    for (var i = 0; i < items.length; i++) {
-      var it = items[i];
-      if (todoist.projet) { it.tache.project_id = todoist.projet; }
-      var section = it.cle === 'todoist' ? todoist.sectionOF : todoist.sectionBesoin;
-      if (todoist.projet && section) { it.tache.section_id = section; }
-      try {
-        await appelTodoist('POST', '/tasks', it.tache);
-        noterEnvoi(it.ligne.idLigne, it.cle); ok++;
-      } catch (e) {
-        echecs.push('OF ' + it.ligne.of + ' : ' + e.message);
-        if (/jeton/.test(e.message)) { break; }
+  var envoiNotionEnCours = false;   // évite les doublons sur double clic
+
+  /** Crée les tâches une par une, via le relais. */
+  async function envoyerNotion(items, viderSelection) {
+    if (!items.length || envoiNotionEnCours) { return; }
+    envoiNotionEnCours = true;
+    try {
+      await lireEtatRelais();
+      if (!relais.present || !relais.jeton) {
+        toast(relais.present ? 'Saisis d\'abord ton jeton Notion (« Alertes ▾ »).' : 'Relais Notion absent : installe foxyz-notion-relais.user.js, puis recharge la page.', false);
+        if (refs) { refs.reglages.style.display = 'block'; rendreReglages(); }
+        return;
       }
-    }
-    if (ok && viderSelection) { etat.selection = {}; }
-    rendre();
-    toast(ok + ' tâche(s) créée(s) dans Todoist.' + (echecs.length ? NL + 'Échecs :' + NL + echecs.join(NL) : ''), !echecs.length);
+      var ok = 0, echecs = [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        try {
+          await appelRelais('creer', it.tache, 25000);
+          noterEnvoi(it.ligne.idLigne, it.cle); ok++;
+          if (viderSelection) { delete etat.selection[it.ligne.idLigne]; }
+        } catch (e) {
+          echecs.push('OF ' + it.ligne.of + ' : ' + e.message);
+          if (e.arret) { break; }
+        }
+      }
+      if (refs && etat.donnees) { rendre(); }
+      toast(ok + ' tâche(s) créée(s) dans Notion.' + (echecs.length ? NL + 'Échecs :' + NL + echecs.join(NL) : ''), !echecs.length);
+    } finally { envoiNotionEnCours = false; }
   }
 
   function rendreSelection() {
@@ -2562,10 +2509,10 @@
     refs.selection.innerHTML = n
       ? '<b>' + n + ' ligne(s) sélectionnée(s)</b>' +
         '<button class="sof-btn" data-sel-action="mail" title="Ouvre un mail pré-rempli dans ta messagerie (destinataire à choisir)">✉ Un mail pour la sélection</button>' +
-        '<button class="sof-btn" data-sel-action="todoist">+ ' + n + ' tâche(s) Todoist</button>' +
+        '<button class="sof-btn" data-sel-action="notion">+ ' + n + ' tâche(s) Notion</button>' +
         '<span class="sof-mini" data-sel-action="tout">cocher toutes les lignes affichées</span>' +
         '<span class="sof-mini" data-sel-action="vider">vider la sélection</span>'
-      : '<span style="color:#555;font-size:12px;">Export : coche des lignes (ou une commande) pour un mail groupé ou des tâches Todoist, ou utilise ✉ / + Todoist sur une ligne.</span>' +
+      : '<span style="color:#555;font-size:12px;">Export : coche des lignes (ou une commande) pour un mail groupé ou des tâches Notion, ou utilise ✉ / + Notion sur une ligne.</span>' +
         '<span class="sof-mini" data-sel-action="tout">cocher toutes les lignes affichées</span>';
   }
 
@@ -2575,9 +2522,9 @@
     return '<div style="margin-top:4px;font-size:11px;color:#777;">' +
       '<label style="cursor:pointer;"><input type="checkbox" data-sel="' + esc(l.idLigne) + '"' + (etat.selection[l.idLigne] ? ' checked' : '') + ' style="vertical-align:middle;margin:0 2px 0 0;"> sélection</label>' +
       '<span class="sof-mini" data-export="mail" data-ligne="' + esc(l.idLigne) + '" title="Mail pré-rempli au collaborateur (besoins traités ? avancement ?)">✉ mail</span>' +
-      '<span class="sof-mini" data-export="todoist" data-ligne="' + esc(l.idLigne) + '" title="Créer UNE tâche Todoist pour cette ligne d\'OF (une seule ligne : Cde / OF / client / repère)">+ Todoist (OF)</span>' +
+      '<span class="sof-mini" data-export="notion" data-ligne="' + esc(l.idLigne) + '" title="Créer UNE tâche Notion pour cette ligne d\'OF (Cde / OF / client / repère)">+ Notion (OF)</span>' +
       (e.mail ? ' <span title="Mail préparé">✉ ' + quand(e.mail) + '</span>' : '') +
-      (e.todoist ? ' <span title="Tâche Todoist créée">☑ ' + quand(e.todoist) + '</span>' : '') +
+      (e.notion || e.todoist ? ' <span title="Tâche créée (' + (e.notion ? 'Notion' : 'Todoist') + ')">☑ ' + quand(e.notion || e.todoist) + '</span>' : '') +
       '</div>';
   }
 
@@ -2633,12 +2580,13 @@
       var etatB = couv[i].length
         ? ' <span style="font-size:11px;color:#2E7D32;white-space:nowrap;">✓ CF ' + esc(couv[i].join(', ')) + '</span>'
         : (sansCF ? ' <span style="font-size:11px;color:#D32F2F;font-weight:bold;white-space:nowrap;">sans CF</span>' : '');
-      var envB = (envois[l.idLigne] || {})['todoist|' + b.cle];
+      var envN = (envois[l.idLigne] || {})['notion|' + b.cle];
+      var envB = envN || (envois[l.idLigne] || {})['todoist|' + b.cle];   // tâches d'avant la v1.5
       var envM = (envois[l.idLigne] || {})['mail|' + b.cle];
       var mailB = '<span class="sof-mini" data-export="mail-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Mail pré-rempli pour ce besoin seulement (destinataire à choisir dans la messagerie)">✉ mail</span>' +
         (envM ? ' <span style="font-size:11px;color:#777;" title="Mail préparé">✉ ' + formatDate(new Date(envM)) + '</span>' : '');
-      var todo = mailB + '<span class="sof-mini" data-export="todoist-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Todoist pour ce besoin seulement">+ Todoist</span>' +
-        (envB ? ' <span style="font-size:11px;color:#777;" title="Tâche Todoist créée">☑ ' + formatDate(new Date(envB)) + '</span>' : '');
+      var todo = mailB + '<span class="sof-mini" data-export="notion-besoin" data-ligne="' + esc(l.idLigne) + '" data-besoin="' + i + '" title="Créer une tâche Notion pour ce besoin seulement">+ Notion</span>' +
+        (envB ? ' <span style="font-size:11px;color:#777;" title="Tâche créée (' + (envN ? 'Notion' : 'Todoist') + ')">☑ ' + formatDate(new Date(envB)) + '</span>' : '');
       // Besoin couvert par une CF : rayé, il est réglé côté achats (v1.3.9).
       if (couv[i].length) { txt = '<span style="text-decoration:line-through;color:#888;">' + txt + '</span>'; }
       return '<div class="sof-item">' + txt + etatB + actions + todo + '</div>';
@@ -3257,10 +3205,21 @@
         if (a === 'arreter') { file.arret = true; }
         if (a === 'ouvrircf') { ouvrirCFCreee(); return; }
         if (a === 'revenir' && !file.active && (nbLignesPanneau('cf') + nbLignesPanneau('cons')) > 0) {
-          if (!window.confirm('Revenir au Suivi OF annule l\'action en cours.\n\n' +
-            'Les lignes NON ENREGISTRÉES du panneau Foxyz seront abandonnées (la page est rechargée), ' +
-            'pour éviter de les mélanger avec une nouvelle action.\n' +
-            'Si tu as déjà cliqué sur Enregistrer, rien n\'est perdu.\n\nContinuer ?')) { return; }
+          if (!file.boite.querySelector('[data-r="confirme"]')) {
+            var c = document.createElement('div');
+            c.setAttribute('data-r', 'confirme');
+            c.innerHTML = '<div style="margin-top:10px;padding:8px;background:#FFF3E0;border:1px solid #EF6C00;border-radius:4px;">' +
+              '<b>Revenir annule l\'action en cours.</b><br>Les lignes <b>non enregistrées</b> du panneau Foxyz seront abandonnées (la page est rechargée). ' +
+              'Si tu as déjà cliqué sur Enregistrer, rien n\'est perdu.' +
+              '<div style="margin-top:8px;"><button class="sof-btn" data-file="revenir-oui">Abandonner et revenir</button> ' +
+              '<button class="sof-btn" data-file="revenir-non">Rester ici</button></div></div>';
+            file.boite.appendChild(c);
+          }
+          file.boite.querySelector('[data-r="confirme"]').scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        if (a === 'revenir-non') { var z = file.boite.querySelector('[data-r="confirme"]'); if (z) { z.remove(); } return; }
+        if (a === 'revenir-oui') {
           try { sessionStorage.setItem(CLE_RETOUR_APPRO, JSON.stringify({ t: Date.now(), dedie: etat.ongletDedie === true })); } catch (e) { /* retour manuel */ }
           location.reload();
           return;
@@ -3456,6 +3415,6 @@
   waitForReady().then(function () {
     connecterHub({ id: 'suivi_of', label: 'Suivi OF', icone: 'OF', categorie: 'analyse', onOpen: function () { ouvrirPanneau(false); } });
     traiterHash();
-    console.log('[Foxyz-suivi-of] pret v1.4.9');
+    console.log('[Foxyz-suivi-of] pret v1.5.0');
   });
 })();
